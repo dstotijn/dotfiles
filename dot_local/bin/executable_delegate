@@ -166,10 +166,16 @@ fi
 
 coordinator=$(jq -r 'if .name then "\(.agent) agent `\(.name)`" else "\(.agent) agent" end' <<<"$caller")
 if [ -n "$coordinator" ]; then
-  if [ "$kind" = claude ] && [ "$(jq -r '.agent // empty' <<<"$caller")" = claude ]; then
+  if [ "$(jq -r '.agent // empty' <<<"$caller")" = claude ]; then
     [ -n "${CLAUDE_CODE_MESSAGING_SOCKET:-}" ] && [ -S "$CLAUDE_CODE_MESSAGING_SOCKET" ] ||
       die "the calling Claude session has no live messaging socket; check its /status Peer address before delegating"
-    transport="Report back with the native SendMessage tool, with to set to \`uds:$CLAUDE_CODE_MESSAGING_SOCKET\`. This delivers directly to the coordinator between tool calls and leaves the human's prompt input alone. If native delivery is unavailable, held or refused, report that in your own session; do not fall back to terminal input."
+    if [ "$kind" = claude ]; then
+      transport="Report back with the native SendMessage tool, with to set to \`uds:$CLAUDE_CODE_MESSAGING_SOCKET\`. This delivers directly to the coordinator between tool calls and leaves the human's prompt input alone. If native delivery is unavailable, held or refused, report that in your own session; do not fall back to terminal input."
+    else
+      # Terminal input would land in the human's prompt box of the coordinating Claude session, so other
+      # harnesses relay through claude-send, which delivers with SendMessage on their behalf.
+      transport="Report back with \`claude-send uds:$CLAUDE_CODE_MESSAGING_SOCKET --from $name <<'EOF'\` followed by your message and a closing \`EOF\` line, run as a shell command. It delivers directly to the coordinator and leaves the human's prompt input alone. If it fails, report the failure in your own session; never fall back to \`herdr agent prompt\` or other terminal input."
+    fi
   else
     transport="Report back with \`herdr agent prompt $HERDR_PANE_ID \"<message>\"\` (no --wait). Run that exact shell command directly, without the herdr skill: you are inside Herdr even if HERDR_ENV is missing from your environment, and the command works without it."
   fi
