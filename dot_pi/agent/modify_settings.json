@@ -6,5 +6,6 @@ jq -s 'first // {} | . + {
   defaultModel: "gpt-6.2-sol",
   defaultThinkingLevel: "medium",
   theme: "catppuccin-mocha",
-  quietStartup: "header"
+  quietStartup: "header",
+  editorPaddingX: 2
 }'
