@@ -53,3 +53,7 @@ rex.bind("ctrl+space>alt+k", "pane.move", { direction = "up" })
 rex.bind("ctrl+space>alt+l", "pane.move", { direction = "right" })
 
 rex.bind("ctrl+space>ctrl+space", "pane.send_key", { key = "ctrl+space" })
+
+rex.set("resume.trust.pi_plain", {
+  command = { "pi", "--session", rex.match.uuid },
+})
