@@ -169,7 +169,7 @@ Run `chezmoi apply` after editing it, since the rendered file is not a symlink. 
 2. `run_onchange_00_linux-install.sh.tmpl` — (Linux) Installs apt packages, CLI tools, mise, Go tools, mcfly; sets fish as default shell
 3. `run_onchange_01_fisher.fish.tmpl` — Installs/updates Fisher plugins when fish_plugins changes
 4. `run_onchange_after_03_browse.sh.tmpl` — (macOS) Builds the pinned Browse CLI and unpacked extension, and prepares pairing
-5. `run_onchange_after_04_skillshare-lifecycle.sh.tmpl` — (macOS) Reconciles public skills to their declared commit pins and syncs skills and MCP entries
+5. `run_onchange_after_04_skillshare-lifecycle.sh.tmpl` — (macOS and Linux) Reconciles and syncs pinned public skills; syncs MCP entries on macOS only
 6. `run_after_05_omp-install.sh` — Installs OMP through Bun if missing and generates Fish completions
 7. `run_after_08_herdr-sound.sh.tmpl`: (macOS) Converts the Frog system sound to the MP3 that Herdr's notification config expects
 8. `run_onchange_after_09_voiceink-prefs.sh.tmpl`: (macOS) Writes the versioned VoiceInk preferences when they change
@@ -228,7 +228,7 @@ writes to `chezmoi source-path`.
 ## Skillshare Pins
 
 `dot_config/skillshare/metadata-seed.json` declares the public skills and their full Git commit
-SHAs in the `branch` field. On macOS, the Skillshare lifecycle installs missing skills and
+SHAs in the `branch` field. On macOS and Linux, the Skillshare lifecycle installs missing skills and
 replaces skills whose source or installed commit differs from the seed. Unchanged skills keep
 their runtime hashes and timestamps. Installation or audit failures stop the lifecycle.
 

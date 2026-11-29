@@ -77,6 +77,14 @@
       "source": "dstotijn/agent-skills/skills/worktree-cleanup",
       "branch": "11929d873a30d065c4986823d49e54f0cbea0676"
     },
+    "googlechrome/chrome-extensions": {
+      "source": "GoogleChrome/modern-web-guidance/skills/chrome-extensions",
+      "branch": "2b4aa13a72dd47cd135b06ce5abfccd92e19b24f"
+    },
+    "googlechrome/modern-web-guidance": {
+      "source": "GoogleChrome/modern-web-guidance/skills/modern-web-guidance",
+      "branch": "2b4aa13a72dd47cd135b06ce5abfccd92e19b24f"
+    },
     "googleworkspace/gws-sheets": {
       "source": "googleworkspace/cli/skills/gws-sheets",
       "branch": "a3768d0e82ad83cca2da97724e46bea4ff0e6dbd"
