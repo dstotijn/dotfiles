@@ -64,7 +64,7 @@ try {
   await request("initialize", { clientInfo: { name: "inbox_feeder", version: "1.0" } });
   socket.send(JSON.stringify({ method: "initialized" }));
   const sessionFile = join(stateDir, "codex-session-id");
-  const options = { cwd, model: "gpt-6.1-sol", developerInstructions: readFileSync(roleFile, "utf8") };
+  const options = { cwd, model: "gpt-6.2-sol", developerInstructions: readFileSync(roleFile, "utf8") };
   if (existsSync(sessionFile)) options.threadId = readFileSync(sessionFile, "utf8").trim();
   const { thread } = await request(options.threadId ? "thread/resume" : "thread/start", options);
   writeFileSync(sessionFile + ".tmp", thread.id + "\n");

@@ -7,7 +7,7 @@ awk '
 function add_missing_settings() {
     missing_settings = !model_set || !model_reasoning_effort_set || !approval_policy_set || !sandbox_mode_set
     if (!model_set) {
-        print "model = \"gpt-6.1-sol\""
+        print "model = \"gpt-6.2-sol\""
     }
     if (!model_reasoning_effort_set) {
         print "model_reasoning_effort = \"high\""
@@ -25,7 +25,7 @@ function add_missing_settings() {
 }
 
 in_root && /^model[[:space:]]*=/ {
-    print "model = \"gpt-6.1-sol\""
+    print "model = \"gpt-6.2-sol\""
     model_set = 1
     next
 }
