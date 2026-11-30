@@ -1,0 +1,46 @@
+#!/bin/sh
+# Print one line per hud event made by one actor (default: david), so an orchestrator agent
+# can run this under a long-running monitor and react to dashboard answers without polling
+# matters itself. The cursor survives restarts, so re-arming the monitor never replays events.
+#
+# Usage: hud-watch [actor]
+# Env: HUD_BIN, HUD_DB, HUD_WATCH_CURSOR, HUD_WATCH_INTERVAL (seconds, default 3)
+set -eu
+
+actor=${1:-david}
+bin=${HUD_BIN:-$HOME/projects/hud/target/release/hud}
+export HUD_DB="${HUD_DB:-$HOME/.local/share/hud/orchestrator.sqlite3}"
+cursor=${HUD_WATCH_CURSOR:-${XDG_STATE_HOME:-$HOME/.local/state}/hud/watch-cursor}
+interval=${HUD_WATCH_INTERVAL:-3}
+
+mkdir -p "$(dirname "$cursor")"
+if [ ! -s "$cursor" ]; then
+  "$bin" history --all --after 0 |
+    python3 -c 'import json,sys; print(max([e["id"] for e in json.load(sys.stdin)] or [0]))' >"$cursor"
+fi
+
+while true; do
+  "$bin" history --all --after "$(cat "$cursor")" 2>/dev/null | python3 -c '
+import json, sys
+cursor, actor = sys.argv[1], sys.argv[2]
+try:
+    events = json.load(sys.stdin)
+except Exception:
+    sys.exit()
+for e in events:
+    if e.get("actor") != actor:
+        continue
+    q = e.get("question") or {}
+    t = e.get("thread") or {}
+    if e["kind"] == "answered":
+        print("HUD ANSWER [%s] Q: %s | A: %s" % (e["thread_id"], q.get("text", ""), q.get("answer", "")), flush=True)
+    elif e["kind"] == "updated":
+        print("HUD STATE [%s] -> %s (by %s) | %s" % (e["thread_id"], t.get("state"), actor, t.get("headline", "")), flush=True)
+    else:
+        print("HUD EVENT [%s] %s (by %s)" % (e["thread_id"], e["kind"], actor), flush=True)
+if events:
+    with open(cursor, "w") as f:
+        f.write(str(max(e["id"] for e in events)))
+' "$cursor" "$actor"
+  sleep "$interval"
+done

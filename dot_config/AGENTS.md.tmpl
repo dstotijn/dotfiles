@@ -77,6 +77,22 @@ session named `orchestrator`. Other agents skip this section.
   with reasons where a finding is wrong, overstated or not worth the change, and report which findings it
   accepted, adjusted or declined, and why.
 
+## Orchestrator decisions in hud
+
+Only for the orchestrator session. The hud dashboard (binary `~/projects/hud/target/release/hud`,
+`HUD_DB` at `~/.local/share/hud/orchestrator.sqlite3`) is the one place I make decisions:
+
+- Ask every question for me through hud with `ask`, with `--context` and proposed answers
+  (`--option`, `--recommended`). When no matter fits the question, create one first. In chat, say the
+  question is in the dashboard instead of asking it only there.
+- When I answer in chat instead, record that answer in hud so the matter doesn't stay open.
+- At each check-in, compare the questions in your recent messages with the open questions in hud,
+  and add any that live only in chat before you write the check-in.
+- Learn about my dashboard actions by running `hud-watch` under a long-running monitor (in Claude
+  Code, the Monitor tool with the longest timeout), and re-arm it whenever it expires. It prints one
+  line per answer or state change I make and keeps its cursor in `~/.local/state/hud/watch-cursor`, so
+  a re-arm never replays old events. Act on each answer as if I had given it in chat.
+
 ## Peer consultation
 
 - Use `peer-consult` only when the user requests a peer opinion. Keep its discussion and reporting workflow.
