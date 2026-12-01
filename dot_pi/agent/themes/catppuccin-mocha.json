@@ -45,7 +45,7 @@
     "customMessageText": "text",
     "customMessageLabel": "mauve",
     "toolPendingBg": "surface0",
-    "toolSuccessBg": "#26352f",
+    "toolSuccessBg": "#1b2029",
     "toolErrorBg": "#3b2939",
     "toolTitle": "text",
     "toolOutput": "subtext0",
