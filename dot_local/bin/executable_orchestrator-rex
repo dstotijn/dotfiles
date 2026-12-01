@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: orchestrator-rex --after EVENT_ID [--handoff FILE]
+
+Open the Pi orchestrator and HUD side by side in Rex. Pass the last event
+consumed by the old watcher on first launch. A resumed Pi session uses its
+own saved cursor. The command does not redirect the inbox feeder.
+
+Optional environment: HUD_DB, HUD_BIN, HUD_AGENT_SOCKET,
+PI_ORCHESTRATOR_CWD, PI_ORCHESTRATOR_LABEL, XDG_STATE_HOME.
+EOF
+}
+
+die() { printf 'orchestrator-rex: %s\n' "$1" >&2; exit 1; }
+
+after='' handoff=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    -h|--help) usage; exit 0 ;;
+    --after) after=${2:?pass a HUD event ID}; shift 2 ;;
+    --handoff) handoff=${2:?pass a handoff file}; shift 2 ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
+[[ "$after" =~ ^[0-9]{1,15}$ ]] || die 'pass a nonnegative event ID with --after'
+: "${REX_BLOCK:?Run orchestrator-rex from Rex}"
+
+live_db="$HOME/.local/share/hud/orchestrator.sqlite3"
+db=${HUD_DB:-$live_db}
+bin=${HUD_BIN:-$HOME/projects/hud/target/release/hud}
+socket=${HUD_AGENT_SOCKET:-$HOME/.local/state/hud-agent/adapter.sock}
+cwd=${PI_ORCHESTRATOR_CWD:-$PWD}
+label=${PI_ORCHESTRATOR_LABEL:-Orchestrator}
+bridge="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/hud-bridge"
+pi=$(command -v pi) || die 'Pi is not installed'
+[[ "$db" = /* && -f "$db" ]] || die 'HUD_DB must be an existing absolute database path'
+[[ "$bin" = /* && -x "$bin" ]] || die 'HUD_BIN must be an absolute executable path'
+[[ "$cwd" = /* && -d "$cwd" ]] || die 'PI_ORCHESTRATOR_CWD must be an existing absolute directory'
+[ -S "$socket" ] || die 'start the HUD adapter first'
+[ -f "$bridge/orchestrator.lua" ] || die 'apply the Pi HUD bridge files first'
+if [ -n "$handoff" ]; then
+  brief=$(<"$handoff")
+  [ -n "${brief//[[:space:]]/}" ] || die 'the handoff file is empty'
+fi
+inbox=${PI_INBOX_STATE_DIR:-}
+if [ "$db" -ef "$live_db" ]; then
+  if pgrep -qf 'claude daemon run'; then
+    agents=$(claude agents --json) || die 'could not check for a live Claude orchestrator'
+    if jq -e 'any(.[]; .name == "orchestrator")' <<<"$agents" >/dev/null; then
+      die 'the Claude orchestrator is still live; retire it before starting Pi on this database'
+    fi
+  fi
+  inbox=${inbox:-${XDG_STATE_HOME:-$HOME/.local/state}/inbox}
+  jq -e '(.runtime == "claude" or .runtime == "pi") and .delivery == "pi"' "$inbox/target.json" >/dev/null 2>&1 ||
+    die 'route the inbox to Pi before starting the live Pi orchestrator'
+fi
+
+umask 077
+state="${XDG_STATE_HOME:-$HOME/.local/state}/pi-orchestrator"
+mkdir -p "$state"
+exec 9>"$state/launch.lock"
+python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 9>&9 2>/dev/null ||
+  die 'another orchestrator launch is in progress'
+if [ -s "$state/session-id" ]; then
+  session_id=$(<"$state/session-id")
+  [ -z "$handoff" ] || die 'this orchestrator already has a session ID; supply the handoff in Pi instead'
+else
+  session_id=$(uuidgen | tr '[:upper:]' '[:lower:]')
+  printf '%s\n' "$session_id" >"$state/session-id"
+fi
+
+settings=(/usr/bin/env "PATH=$PATH" "HUD_DB=$db" "HUD_BIN=$bin" "HUD_AGENT_SOCKET=$socket")
+if [ -n "${PI_CODING_AGENT_DIR:-}" ]; then settings+=("PI_CODING_AGENT_DIR=$PI_CODING_AGENT_DIR"); fi
+if [ -n "$inbox" ]; then settings+=("PI_INBOX_STATE_DIR=$inbox"); fi
+worker=("${settings[@]}" "$pi" --name orchestrator --session-id "$session_id"
+  --model claude-code/claude-opus-5-5 --thinking high --orchestrator-cursor "$after")
+if [ -n "$handoff" ]; then
+  worker+=(-- "Orchestrator handoff. Acknowledge receipt. Treat the handoff as context, not a request to start work; confirm current state before acting on any new request.
+
+$brief")
+fi
+args=$(jq -cn --arg cwd "$cwd" --arg label "$label" --arg agent "orchestrator:$session_id" \
+  --arg bin "$bin" --arg db "$db" --arg socket "$socket" --args \
+  '{cwd:$cwd, label:$label, agent_label:$agent, pi:$ARGS.positional,
+    hud:["/usr/bin/env", "HUD_AGENT_SOCKET=" + $socket, $bin, "--db", $db, "--actor", "david", "tui"]}' \
+  -- "${worker[@]}")
+rex --autostart=false do -b "$REX_BLOCK" "$bridge/orchestrator.lua" --args - --json <<<"$args"

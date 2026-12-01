@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/inbox"
+# An existing watcher may have been started manually, before recovery was installed.
+if [ -s "$state_dir/watch.pid" ]; then
+  read -r pid <"$state_dir/watch.pid" || true
+  if [[ "$pid" =~ ^[0-9]+$ ]] &&
+    [[ "$(ps -p "$pid" -o args= 2>/dev/null || true)" == *" $HOME/.local/bin/inbox-watch" ]]; then
+    exit 0
+  fi
+fi
+
+rex_bin=$(command -v rex || true)
+if [ -z "$rex_bin" ]; then
+  rex_bin="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+  [ -x "$rex_bin" ] || exit 0
+fi
+# Run inside Rex for iCloud access. Do not start a server or create a session at login.
+unset REX_BLOCK REX_SERVER
+rex_cli=("$rex_bin" --autostart=false --timeout 3s)
+sessions=$("${rex_cli[@]}" ls --json 2>/dev/null) || exit 0
+session=$(jq -er '[.sessions[] | select(.label == "Orchestrator")] | select(length == 1) | .[0].session_id' <<<"$sessions") || exit 0
+label='Pi inbox watcher'
+blocks=$("${rex_cli[@]}" block ls -s "$session" --json)
+while IFS= read -r block; do
+  result=$("${rex_cli[@]}" block call -s "$session" -b "$block" process)
+  if jq -e '.last_exit == null and (.child.name == "bash" or .child == null)' <<<"$result" >/dev/null; then
+    exit 0
+  fi
+  # Only our detached blocks, including restored shells, can be replaced.
+  "${rex_cli[@]}" block close "$block" -s "$session"
+done < <(jq -r --arg label "$label" '.blocks[] | select(.label == $label and .placement == "detached") | .block_id' <<<"$blocks")
+
+args=$(jq -cn --arg label "$label" --arg home "$HOME" --arg path "$PATH" \
+  --arg state "${XDG_STATE_HOME:-$HOME/.local/state}" \
+  '{label:$label, flavor:"com.superlogical.terminal.shell", options:{shell:"none", cwd:$home,
+    command:["/usr/bin/env", "PATH="+$path, "XDG_STATE_HOME="+$state, $home+"/.local/bin/inbox-agent", "pi-watch"]}}')
+"${rex_cli[@]}" api call -s "$session" session.new_block "$args" >/dev/null

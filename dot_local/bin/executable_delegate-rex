@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: delegate [options] <branch> [brief-file] [-- <pi-args>...]
+
+Launch a fresh Pi agent in a background Rex tab and link it to a HUD matter.
+Run inside Rex. Set HUD_DB to the absolute database path; HUD_BIN and
+HUD_AGENT_SOCKET are optional. Omit the brief file (or pass -) to read stdin.
+
+  -b, --base REF        Base for a new branch (default: repository default)
+  -n, --name NAME       Pi session name (default: branch)
+  -l, --label TEXT      Rex tab label and new HUD matter title (default: branch)
+  -C DIR               Repository directory (default: current directory)
+      --hud-matter ID  Use a particular HUD matter, creating it if needed
+      --json           Print the result as JSON
+      --dry-run        Preview without creating a worktree, tab or HUD matter
+EOF
+}
+
+die() { printf 'delegate: %s\n' "$1" >&2; exit 1; }
+digest() { printf '%s' "$1" | shasum -a 256 | cut -c1-24; }
+
+base='' name='' label='' thread='' branch='' brief_path='' dir="$PWD"
+json=false dry_run=false
+pi_args=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    -h|--help) usage; exit 0 ;;
+    -b|--base) base="${2:?missing base}"; shift 2 ;;
+    -n|--name) name="${2:?missing name}"; shift 2 ;;
+    -l|--label) label="${2:?missing label}"; shift 2 ;;
+    -C) dir="${2:?missing directory}"; shift 2 ;;
+    --hud-matter) thread="${2:?missing matter ID}"; shift 2 ;;
+    -k|--kind) [ "${2:-}" = pi ] || die 'Rex delegation supports Pi only'; shift 2 ;;
+    --json) json=true; shift ;;
+    --dry-run) dry_run=true; shift ;;
+    --) pi_args=("${@:2}"); break ;;
+    -?*) die "unknown option: $1" ;;
+    *)
+      if [ -z "$branch" ]; then branch=$1
+      elif [ -z "$brief_path" ]; then brief_path=$1
+      else die "unexpected argument: $1"
+      fi
+      shift ;;
+  esac
+done
+[ -n "$branch" ] || die 'pass a branch name (see --help)'
+: "${REX_BLOCK:?Run delegate from a Rex pane}"
+: "${HUD_DB:?Set HUD_DB to the absolute path of the intended HUD database}"
+[[ "$HUD_DB" = /* ]] || die 'HUD_DB must be an absolute path'
+for tool in git wt rex pi node jq python3 shasum; do
+  command -v "$tool" >/dev/null || die "$tool is not installed"
+done
+hud=${HUD_BIN:-$HOME/projects/hud/target/release/hud}
+hud=$(command -v "$hud") || die 'HUD_BIN is not executable'
+[[ "$hud" = /* ]] && [ -x "$hud" ] || die 'HUD_BIN must resolve to an absolute executable path'
+bridge="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/hud-bridge"
+[ -f "$bridge/delegate.lua" ] || die 'apply the Pi HUD bridge files before delegating'
+export HUD_AGENT_SOCKET="${HUD_AGENT_SOCKET:-$HOME/.local/state/hud-agent/adapter.sock}"
+
+if [ -z "$brief_path" ] || [ "$brief_path" = - ]; then
+  [ ! -t 0 ] || die 'pass a brief file or pipe the brief on stdin'
+  brief=$(cat)
+else
+  brief=$(cat -- "$brief_path")
+fi
+[ -n "${brief//[[:space:]]/}" ] || die 'the brief is empty'
+if [[ "$brief" = /* ]]; then brief=$'Task brief:\n\n'"$brief"; fi
+
+inventory=$(wt -C "$dir" list --branches --format json) || die "could not list worktrees in $dir"
+primary=$(jq -er '.items[] | select(.worktree.main == true) | .worktree.path' <<<"$inventory") || die 'no primary checkout'
+primary=$(cd "$primary" && pwd -P)
+git -C "$dir" check-ref-format --branch "$branch" >/dev/null || die "invalid branch: $branch"
+worktree=$(jq -r --arg branch "$branch" 'first(.items[] | select(.branch == $branch) | .worktree.path // empty) // empty' <<<"$inventory")
+[ "$worktree" != "$primary" ] || die 'delegate to a separate worktree, not the primary checkout'
+branch_created=false
+if ! git -C "$dir" show-ref --verify --quiet "refs/heads/$branch"; then branch_created=true; fi
+
+name=${name:-$branch}
+label=${label:-$branch}
+repository="$(basename "$primary") · $(digest "$primary" | cut -c1-8)"
+work_key=$(digest "$(digest "$primary")/$branch")
+thread=${thread:-delegate-$work_key}
+[[ "$thread" =~ ^[a-zA-Z0-9._:/-]+$ ]] || die 'invalid HUD matter ID'
+matter_key=$(digest "$thread")
+footer=$(printf 'Report progress and completion in HUD matter `%s` using `%s --db %s`. Write a concise headline and set the matter to done when finished or failed if blocked by an error. Ask the user through HUD when a decision is needed. Do not push or open pull requests unless asked.' "$thread" "$(printf '%q' "$hud")" "$(printf '%q' "$HUD_DB")")
+prompt="$brief"$'\n\n---\n'"$footer"
+
+if $dry_run; then
+  if $json; then
+    jq -n --arg branch "$branch" --arg worktree "$worktree" --arg repository "$repository" \
+      --arg label "$label" --arg matter "$thread" --arg prompt "$prompt" \
+      '{dry_run:true, kind:"pi", branch:$branch, worktree:($worktree|select(length>0) // null), rex_session_label:$repository, workspace_label:$label, hud_matter:$matter, prompt:$prompt}'
+  else
+    printf 'Would launch Pi on %s in Rex session "%s", tab "%s", linked to HUD matter %s.\n\n%s\n' \
+      "$branch" "$repository" "$label" "$thread" "$prompt"
+  fi
+  exit 0
+fi
+
+lookup() { node "$bridge/lookup.mjs" "$thread"; }
+lookup >/dev/null || die 'start the current HUD adapter before delegating'
+# The Python child locks the inherited file description; Bash holds it until launch ends.
+exec 9>"$(dirname "$HUD_AGENT_SOCKET")/delegate.lock"
+python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 9>&9 2>/dev/null ||
+  die 'another delegate is starting; retry when it finishes'
+args=$(jq -cn --arg repository "$repository" --arg work "$work_key" --arg matter "$matter_key" \
+  '{repository:$repository, work:$work, matter:$matter}')
+open_rex() { rex --autostart=false do -b "$REX_BLOCK" "$bridge/delegate.lua" --args - --json; }
+open_rex <<<"$args" >/dev/null || die 'could not reserve a Rex tab; see the error above'
+linked=$(lookup) || die 'could not verify HUD matter availability'
+[ "$(jq length <<<"$linked")" -eq 0 ] || die "a live Pi session is already linked to $thread"
+
+worktree_created=false
+if [ -z "$worktree" ]; then
+  wt_args=()
+  if $branch_created; then
+    wt_args+=(--create)
+    [ -z "$base" ] || wt_args+=(--base "$base")
+  fi
+  result=$(wt -C "$dir" switch "$branch" ${wt_args[@]+"${wt_args[@]}"} --no-cd -y --format json </dev/null) ||
+    die 'Worktrunk could not open the branch'
+  worktree=$(jq -er '.path' <<<"$result")
+  worktree_created=true
+fi
+if ! current=$("$hud" --db "$HUD_DB" show "$thread" 2>&1); then
+  jq -e '.error.code == "not_found"' <<<"$current" >/dev/null || die "HUD: $current"
+  "$hud" --db "$HUD_DB" create "$thread" --title "$label" --owner "$name" --headline 'Launching Pi in Rex' >/dev/null
+fi
+args=$(jq -c --arg cwd "$worktree" --arg label "$label" --args \
+  '. + {cwd:$cwd, label:$label, command:$ARGS.positional}' -- /usr/bin/env "PATH=$PATH" "HUD_AGENT_SOCKET=$HUD_AGENT_SOCKET" \
+  "HUD_DB=$HUD_DB" "HUD_BIN=$hud" "$(command -v pi)" --name "$name" --hud-matter "$thread" \
+  ${pi_args[@]+"${pi_args[@]}"} -- "$prompt" <<<"$args")
+opened=$(open_rex <<<"$args") || die 'could not open the Rex tab; inspect before retrying'
+block=$(jq -er .block_id <<<"$opened")
+
+status=starting
+hud_linked=false
+for _ in {1..18}; do
+  state=$(rex --autostart=false block call -s "$block" -b "$block" program_status 2>/dev/null |
+    jq -r 'first(.records[] | select(.app == "pi") | .state) // empty' || true)
+  linked=$(lookup 2>/dev/null || printf '[]')
+  if jq -e --arg block "$block" '. == [$block]' <<<"$linked" >/dev/null; then hud_linked=true; fi
+  status=${state:-starting}
+  if [ "$status" = blocked ] || { $hud_linked && [ "$status" != starting ]; }; then break; fi
+  if rex --autostart=false block call -s "$block" -b "$block" process 2>/dev/null |
+    jq -e '.last_exit != null' >/dev/null; then
+    status=failed
+    break
+  fi
+  sleep 0.2
+done
+if $json; then
+  jq --arg status "$status" --arg name "$name" --arg branch "$branch" --arg worktree "$worktree" \
+    --arg label "$label" --arg primary "$primary" --arg matter "$thread" --arg repository "$repository" \
+    --argjson branch_created "$branch_created" --argjson worktree_created "$worktree_created" --argjson hud_linked "$hud_linked" \
+    '. + {status:$status, kind:"pi", agent:$name, branch:$branch, worktree:$worktree, workspace_label:$label,
+      primary_checkout:$primary, rex_session_label:$repository, hud_matter:$matter, hud_linked:$hud_linked,
+      branch_created:$branch_created, worktree_created:$worktree_created, pane_id:.block_id}' <<<"$opened"
+else
+  printf 'Pi %s · %s\nWorktree: %s\nRex: %s / %s\nHUD: %s (linked: %s)\n' \
+    "$name" "$status" "$worktree" "$repository" "$label" "$thread" "$hud_linked"
+fi
+if [[ "$status" = blocked || "$status" = failed || "$status" = error || "$status" = starting ]] || ! $hud_linked; then
+  printf 'delegate: startup needs inspection in the "%s" tab; do not resend the brief blindly.\n' "$label" >&2
+  rex --autostart=false capture -s "$block" -b "$block" --trim | tail -22 >&2 || true
+  exit 1
+fi

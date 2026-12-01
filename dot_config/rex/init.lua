@@ -57,3 +57,41 @@ rex.bind("ctrl+space>ctrl+space", "pane.send_key", { key = "ctrl+space" })
 rex.set("resume.trust.pi_plain", {
   command = { "pi", "--session", rex.match.uuid },
 })
+
+local home = os.getenv("HOME")
+local hud_command = {
+  "/usr/bin/env",
+  "HUD_AGENT_SOCKET=" .. home .. "/.local/state/hud-agent/adapter.sock",
+  home .. "/projects/hud/target/release/hud",
+  "--db", home .. "/.local/share/hud/orchestrator.sqlite3", "tui",
+}
+
+rex.action{
+  name = "orchestrator_hud",
+  title = "Open HUD to the Right of the Orchestrator",
+  run = function(ctx)
+    local block, err = rex.session.describe_block{ block_id = ctx.block_id }
+    if not block then error(err, 0) end
+    local blocks, list_err = rex.session.list_blocks{}
+    if not blocks then error(list_err, 0) end
+    for _, pane in ipairs(blocks.blocks or {}) do
+      if pane.window_id == block.block.window_id and pane.label == "Orchestrator HUD" then
+        return { block_id = pane.block_id, already_open = true }
+      end
+    end
+    local split, split_err = rex.session.new_split{
+      anchor_id = ctx.block_id,
+      direction = "horizontal",
+      side = "after",
+      ratio = 0.63,
+      focus = false,
+      layout = rex.layout.block{
+        flavor = "com.superlogical.terminal.shell",
+        label = "Orchestrator HUD",
+        options = { shell = "none", command = hud_command },
+      },
+    }
+    if not split then error(split_err, 0) end
+    return split
+  end,
+}

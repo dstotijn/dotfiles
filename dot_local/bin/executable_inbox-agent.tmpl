@@ -8,13 +8,20 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: inbox-agent connect
+       inbox-agent route-pi | route-claude | use-pi | use-claude
        inbox-agent [smoke-test]
 
 Run `inbox-agent connect` from the orchestrator you want to receive inbox
 summaries. It detects the calling Codex or Claude session in Herdr and saves
 that destination locally. Run the same command from the other harness to
 switch back. Claude delivery goes to the session named orchestrator, so run
-/rename orchestrator in that session first.
+/rename orchestrator in that session first. `route-pi` keeps the Claude
+feeder and routes its summaries to Pi's durable outbox. `route-claude`
+restores native Claude delivery for new summaries; it leaves Pi's outbox
+untouched. `use-pi` retires the standalone Claude feeder. Start
+`inbox-agent pi-watch` in Rex for a foreground diagnostic run. The
+LaunchAgent ensures the normal watcher runs hidden in Rex, where it has
+vault access. `use-claude` restores the temporary Claude-to-Pi feeder.
 
 Both runtimes share source cursors, Open questions.md and the pending summary
 outbox, with separate feeder resume IDs. Switching waits for Codex triage;
@@ -44,16 +51,37 @@ cwd={{ .diary.vault | squote }}
 cwd="$HOME"
 {{- end }}
 
-if [ "${1:-}" = connect ]; then
-  : "${HERDR_PANE_ID:?Run connect from the chosen orchestrator in Herdr}"
-  : "${HERDR_SOCKET_PATH:?No Herdr socket in the calling session}"
-  caller=$(herdr agent get "$HERDR_PANE_ID")
-  selected=$(jq -er '.result.agent.agent | select(. == "codex" or . == "claude")' <<<"$caller")
+if [[ "${1:-}" = connect || "${1:-}" = route-pi || "${1:-}" = route-claude || "${1:-}" = use-pi || "${1:-}" = use-claude ]]; then
   mkdir -p "$state_dir"
   next_target="$state_dir/target.json.next"
   current='{}'
   [ ! -s "$target_file" ] || current=$(cat "$target_file")
-  if [ "$selected" = codex ]; then
+  if [ "$1" = connect ]; then
+    : "${HERDR_PANE_ID:?Run connect from the chosen orchestrator in Herdr}"
+    : "${HERDR_SOCKET_PATH:?No Herdr socket in the calling session}"
+    caller=$(herdr agent get "$HERDR_PANE_ID")
+    selected=$(jq -er '.result.agent.agent | select(. == "codex" or . == "claude")' <<<"$caller")
+  else
+    case "$1:$runtime" in
+      use-pi:claude|use-claude:pi|route-pi:claude|route-claude:claude) ;;
+      *) printf 'Cannot %s with inbox runtime %s.\n' "$1" "$runtime" >&2; exit 1 ;;
+    esac
+    selected=claude
+  fi
+  if [ "$1" = use-pi ]; then
+    selected=pi
+    next=$(jq '. + {runtime:"pi", delivery:"pi"}' <<<"$current")
+  elif [ "$1" = use-claude ]; then
+    watch_pid=$(cat "$state_dir/watch.pid" 2>/dev/null || true)
+    if [ -n "$watch_pid" ] && kill -0 "$watch_pid" 2>/dev/null; then
+      printf 'Stop the Pi inbox watcher in Rex before rolling back.\n' >&2; exit 1
+    fi
+    next=$(jq '. + {runtime:"claude", delivery:"pi"}' <<<"$current")
+  elif [ "$1" = route-pi ]; then
+    next=$(jq '. + {runtime:"claude", delivery:"pi"}' <<<"$current")
+  elif [ "$1" = route-claude ]; then
+    next=$(jq '. + {runtime:"claude"} | del(.delivery)' <<<"$current")
+  elif [ "$selected" = codex ]; then
     : "${CODEX_THREAD_ID:?The calling Codex session has no thread ID}"
     codex="$HOME/.local/share/mise/installs/aqua-openai-codex/latest/bin/codex"
     daemon=$("$codex" app-server daemon version)
@@ -78,7 +106,7 @@ if [ "${1:-}" = connect ]; then
       pid=$(ps -p "$pid" -o ppid= | tr -d ' ')
     done
     $is_caller || { printf 'Run /rename orchestrator in this Claude session first.\n' >&2; exit 1; }
-    next=$(jq '. + {runtime:"claude"} | del(.claude_socket)' <<<"$current")
+    next=$(jq '. + {runtime:"claude"} | del(.claude_socket, .delivery)' <<<"$current")
   fi
 
   lock_file="$state_dir/triage.pid"
@@ -138,6 +166,15 @@ if [ "${1:-}" = connect ]; then
   # Leaving it alive would make the normal launcher return without one.
   if [ "$old" != null ]; then
     claude stop "$(jq -r '.id' <<<"$old")"
+    for _ in {1..20}; do
+      active=$(claude agents --json)
+      if ! jq -e --arg id "$old_id" 'any(.[]; .sessionId == $id)' <<<"$active" >/dev/null; then break; fi
+      sleep 0.25
+    done
+    if jq -e --arg id "$old_id" 'any(.[]; .sessionId == $id)' <<<"$active" >/dev/null; then
+      printf 'The old inbox session has not stopped; delivery route unchanged.\n' >&2
+      exit 1
+    fi
   fi
   printf '%s\n' "$next" >"$next_target"
   mv "$next_target" "$target_file"
@@ -149,7 +186,29 @@ if [ "${1:-}" = connect ]; then
     bash "$0"
   fi
   launchctl kickstart -k "gui/$(id -u)/com.github.dstotijn.inbox-agent"
-  printf 'Inbox connected to the calling %s orchestrator.\n' "$selected"
+  case "$1" in
+    use-pi) printf 'Pi inbox selected. The LaunchAgent will start it hidden in Rex.\n' ;;
+    use-claude) printf 'Claude feeder restored; summaries still go to Pi.\n' ;;
+    route-pi) printf 'Claude inbox now hands summaries to the Pi outbox.\n' ;;
+    route-claude) printf 'Claude inbox now uses native Claude delivery for new summaries.\n' ;;
+    connect) printf 'Inbox connected to the calling %s orchestrator.\n' "$selected" ;;
+  esac
+  exit 0
+fi
+
+if [ "$runtime" = pi ]; then
+  case "${1:-}" in
+    "") exec "$HOME/.local/bin/inbox-rex-recover" ;;
+    pi-watch)
+      [ -d "$cwd/Diary" ] && ls "$cwd/Diary" >/dev/null || { printf 'Pi inbox cannot read the diary from this terminal.\n' >&2; exit 1; }
+      exec "$HOME/.local/bin/inbox-watch" ;;
+    triage | smoke-test)
+      lock_file="$state_dir/triage.pid"
+      shlock -p "$$" -f "$lock_file" || exit 1
+      trap 'rm -f "$lock_file"' EXIT
+      if [ "$1" = triage ]; then "$HOME/.local/bin/inbox-pi" "$state_dir" "$cwd"; else "$HOME/.local/bin/inbox-pi" "$state_dir" "$cwd" --smoke; fi ;;
+    *) usage; exit 2 ;;
+  esac
   exit 0
 fi
 
@@ -300,6 +359,18 @@ Deliver summaries with native SendMessage to the session name `orchestrator`, ne
 
 Use ~/.local/state/inbox/pending-summary.md as the shared durable outbox. Send an existing pending summary first, before processing sources. Save new summaries there before advancing cursors. Only after SendMessage confirms success, move it to last-delivered-summary.md. Keep it on any delivery failure; a later run or the other runtime can retry. End each run with a short local list of what you handled, grouped by source.
 EOF
+if [ -s "$target_file" ] && jq -e '.delivery == "pi"' "$target_file" >/dev/null; then
+  read -r -d '' runtime_role <<'EOF' || true
+
+# Runtime: Claude background session, Pi delivery
+
+launchd starts or resumes you with `claude --bg`. Run `inbox-watch` as a background Bash command (run_in_background) and keep exactly one running. Restart it if it exits, and process every source whenever it starts.
+
+Use ~/.local/state/inbox/pending-summary.md as the durable outbox. At the start of each turn, hand off any pending summary with `inbox-watch deliver-pi`. Save new summaries there before advancing cursors, then run `inbox-watch deliver-pi` again before ending the turn. This command atomically moves the summary to Pi's outbox. Pi handles delivery and retries independently. If the command fails, leave the pending summary intact. Do not send summaries through SendMessage or write to Pi's outbox yourself.
+
+For alink, use `alink inbox --peek --json` first; preserve reportable items in the outbox or ledger before marking them read with `alink inbox --json`. End each turn with a short local list of what you handled, grouped by source.
+EOF
+fi
 role="$role
 $runtime_role"
 printf '%s\n' "$role" >"$role_file"

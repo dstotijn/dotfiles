@@ -3,6 +3,10 @@
 # worktree and Herdr workspace, nested under the primary checkout's workspace.
 set -euo pipefail
 
+if [ -n "${REX_BLOCK:-}" ] && [ "${HERDR_ENV:-}" != 1 ]; then
+  exec "$(dirname "$0")/delegate-rex" "$@"
+fi
+
 usage() {
   cat <<'EOF'
 Usage: delegate [options] <branch> [brief-file] [-- <agent-args>...]

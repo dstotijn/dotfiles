@@ -22,6 +22,7 @@ usage() {
   cat <<'EOF'
 Usage: inbox-watch [--dry-run] [--once]
        inbox-watch github
+       inbox-watch deliver-pi
 
 Without a command, watch alink, the diary and GitHub, and queue one prompt
 into the selected inbox runtime for each burst of new items. A runtime of
@@ -135,6 +136,21 @@ github_scan() {
   jq -cn --arg newest "$newest" '{scanned_until: $newest}'
 }
 
+if [ "${1:-}" = deliver-pi ]; then
+  [[ "$runtime" = claude || "$runtime" = pi ]] && jq -e '.delivery == "pi"' "$target_file" >/dev/null || {
+    printf 'Inbox is not configured to deliver to Pi.\n' >&2; exit 1;
+  }
+  pending="$state_dir/pending-summary.md"
+  [ -s "$pending" ] || exit 0
+  outbox="$state_dir/pi-outbox"
+  mkdir -p -m 700 "$outbox"
+  id="$(date -u +%Y%m%dT%H%M%SZ)-$(uuidgen | tr '[:upper:]' '[:lower:]')"
+  # Rename on the same filesystem so Pi sees only a complete summary.
+  mv "$pending" "$outbox/$id.md"
+  printf 'Saved for the Pi orchestrator [%s].\n' "$id"
+  exit 0
+fi
+
 if [ "${1:-}" = github ]; then
   mkdir -p "$state_dir"
   scan=$(github_scan "$(github_cursor)")
@@ -163,7 +179,7 @@ done
 
 if ! $dry_run; then
   case "$runtime" in
-    codex) ;;
+    codex | pi) ;;
     claude)
       : "${CLAUDE_CODE_MESSAGING_SOCKET:?not running inside a Claude Code session; use --dry-run}"
       : "${CLAUDE_CODE_MESSAGING_TOKEN:?not running inside a Claude Code session; use --dry-run}"
@@ -183,7 +199,7 @@ queue_prompt() {
     printf '%s\n' "$prompt"
     return
   fi
-  if [ "$runtime" = codex ]; then
+  if [[ "$runtime" = codex || "$runtime" = pi ]]; then
     "$HOME/.local/bin/inbox-agent" triage "$prompt"
     return
   fi
@@ -236,7 +252,7 @@ mark_new() {
 
 # A restarted Codex feeder must also pick up unread alink items and ledger
 # changes, even when no fresh event arrives from alink listen.
-if [ "$runtime" = codex ]; then
+if [[ "$runtime" = codex || "$runtime" = pi ]]; then
   now=$(date +%s)
   first_new=$now last_new=$now
 fi

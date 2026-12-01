@@ -146,6 +146,115 @@ tool allowlist with MCP and Chrome disabled; it cannot run shell commands or tes
 so the driver performs runtime checks. The old acpx runners and stream renderers
 are retired, and `.chezmoiremove` removes their installed script directories.
 
+### HUD steering in Pi
+
+The optional Pi adapter routes HUD actions to a live, explicitly linked Pi
+session. Steering uses Pi's extension API (including in its normal TUI); it
+never types into the editor. Rex is used only for the focus action.
+
+1. Start `node ~/.pi/agent/hud-bridge/adapter.mjs` in a terminal. The default
+   socket is `~/.local/state/hud-agent/adapter.sock`. The adapter creates its
+   own private directory and removes its socket on normal shutdown.
+2. In the Pi session you want to steer, run `/hud-link <matter-id>` using the
+   exact ID from `hud show`. The Pi status changes to `linked` on registration.
+   Use `/hud-unlink` to stop receiving requests. The link is stored in the Pi
+   session history, so a saved session reconnects on resume. A fork must link
+   explicitly. If two live sessions link the same matter, the adapter refuses
+   to choose between them.
+3. Start an adapter-capable `hud tui` with
+   `env HUD_AGENT_SOCKET="$HOME/.local/state/hud-agent/adapter.sock" hud tui`
+   (or use the absolute path to the HUD binary). Press `s` to steer, or Enter
+   to focus. For focus, the agent must run in Rex, and the Rex Mac client
+   needs Remote Control enabled. If there are multiple clients, set
+   `REX_CLIENT` when starting the adapter to choose one.
+
+For a custom socket path, set the same `HUD_AGENT_SOCKET` for the adapter, the
+Pi sessions, and HUD. Its parent directory must be private and owned by you:
+any process with access to this socket can steer a linked session. A successful
+steer means the live Pi session handed the message to Pi, not that the model
+acted on it. The adapter does not store or automatically retry messages. Saved
+HUD answers and the inbox feed are independent of this integration.
+
+#### Forward saved HUD decisions to Pi
+
+Launch the orchestrator Pi session with `HUD_DB` set to the absolute path of
+its dashboard database (`HUD_BIN` is optional). After the session has saved a
+conversation, run `/hud-watch` to pick up new HUD answers and state changes.
+Use `/hud-watch <event-id>` to start after a known cursor instead. This is
+useful when handing off from another watcher. Use only one orchestrator for
+the live database.
+
+The watcher forwards events attributed to `david` between Pi runs. It resumes
+with the same saved Pi session and reads anything that arrived while Pi was
+offline. The transcript records what was delivered, not whether Pi acted on
+it. Closing a matter is still a status update, not a command to stop its
+worker. `/hud-watch off` disables watching for that session.
+
+#### Orchestrator layout in Rex
+
+Run `orchestrator-rex --after <event-id> [--handoff <file>]` from the directory
+where the orchestrator should work. It opens a Rex session with Pi on the left
+and HUD on the right. Pi uses `claude-code/claude-opus-5-5` at high thinking
+and starts watching HUD automatically. Other Pi sessions keep their own model
+settings and do not watch HUD by default. On reopening, the launcher uses the
+same saved Pi session and the watcher resumes from its own receipt.
+
+For a live cutover, wait for the Claude feeder to finish its turn, then run
+`inbox-agent route-pi`. The feeder stays on Claude and queues its summaries
+until Pi is available. Stop the old orchestrator and pass its last HUD cursor
+to `--after`. The launcher refuses to start while the named Claude orchestrator
+is still running. Start the HUD adapter first and set `HUD_BIN` to a
+socket-capable build. To roll back, stop Pi and use `inbox-agent route-claude`;
+already queued Pi summaries remain in `~/.local/state/inbox/pi-outbox/`.
+
+#### Pi inbox feeder
+
+`inbox-agent use-pi` stops the old Claude feeder after its current turn and
+preserves the source cursors and both outboxes. In Pi mode the LaunchAgent
+checks once a minute and starts the watcher as a hidden Rex pane in the
+**Orchestrator** session. The watcher runs inside Rex for iCloud diary access.
+After a server restart, recovery waits for Rex and that session to be available;
+it does not start either one. The detached pane's logs remain available through
+`rex block ls -s Orchestrator` and `rex capture -s Orchestrator -b <block-id>`.
+`inbox-agent smoke-test` tests inference and the restricted tools without reading
+sources or changing cursors.
+
+The watcher starts a bounded Pi RPC run only when there is a new batch, using
+Sonnet 5.5 through the `claude -p` provider. The run can read the source snapshot
+and submit a summary, but cannot run arbitrary commands, reply to peers, edit
+notes, or use MCP. It forwards requests for action to the orchestrator instead.
+The existing open-questions ledger is read-only. alink messages remain unread
+in alink; the feeder tracks processed message IDs locally to avoid resending
+them. `inbox-agent use-claude` restores the temporary Claude-to-Pi route after
+stopping the Pi watcher.
+
+For an already open orchestrator tab, `rex do -b "$REX_BLOCK" orchestrator_hud`
+opens the right-hand HUD pane if it is missing. This Rex version restores the
+split on server restart but does not restart HUD itself. If the right pane
+comes back as a shell, start `hud tui` there with the same `HUD_DB` and
+`HUD_AGENT_SOCKET`.
+
+#### Delegate from Rex
+
+With the adapter running, set `HUD_DB` explicitly so delegation cannot write
+into the wrong dashboard. `delegate` in Rex starts Pi, with one Rex session per
+repository and one background tab per delegated worktree. For example, in Fish:
+
+```fish
+set -gx HUD_DB /absolute/path/to/hud.sqlite3
+delegate task-branch brief.md --label 'Short task title' --hud-matter task-id --json
+```
+
+`HUD_BIN` overrides the default `~/projects/hud/target/release/hud`. Omit
+`--hud-matter` to use a stable ID derived from the repository and branch. The
+command creates a matter if it does not exist and links the new Pi session to
+it. It reuses an existing Worktrunk checkout and refuses to launch a second
+worker while the old delegate tab is open or that matter is still linked.
+Close a finished or failed worker's tab before launching a replacement. Run
+with `--dry-run` to preview without creating a checkout, matter, or tab.
+The Herdr path is still available from Herdr; this does not change inbox
+or orchestrator routing.
+
 ### Machine-local instructions
 
 `.AGENTS.local.md` in the source root holds instructions for the current machine only. It is gitignored, so it never leaves the machine, and chezmoi never applies it as a target because dot-prefixed source entries are ignored. `dot_config/AGENTS.md.tmpl` appends its contents when the file exists:
