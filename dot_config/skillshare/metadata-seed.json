@@ -97,10 +97,6 @@
       "source": "googleworkspace/cli/skills/gws-sheets-read",
       "branch": "a3768d0e82ad83cca2da97724e46bea4ff0e6dbd"
     },
-    "herdr": {
-      "source": "github.com/herdrdev/herdr/skills/herdr",
-      "branch": "c958833fa81333bf07a255f7d1325e6892daca1e"
-    },
     "humanlayer/show-me": {
       "source": "humanlayer/skills/plugins/show-me/skills/show-me",
       "branch": "ca7c8088db69e315a8b2deea43820270457f8f3c"

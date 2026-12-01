@@ -15,3 +15,14 @@ Library/LaunchAgents/com.github.dstotijn.alink-herdr-agent.plist
 Library/LaunchAgents/com.github.dstotijn.diary-herdr-agent.plist
 .local/bin/inbox-herdr-agent
 Library/LaunchAgents/com.github.dstotijn.inbox-herdr-agent.plist
+.config/herdr/config.toml
+.local/bin/herdr-agent-context
+.local/bin/herdr-input
+.local/bin/fleet
+.local/bin/claude-send
+.local/bin/inbox-codex
+.pi/agent/extensions/herdr-context.ts
+.omp/agent/extensions/herdr-context.ts
+.omp/agent/extensions/wtx.ts
+.claude/skills/codex-peer-transport
+.codex/skills/claude-peer-transport

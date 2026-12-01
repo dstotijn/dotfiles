@@ -55,15 +55,14 @@ chezmoi cd                 # Open shell in source directory
 | Neovim | `dot_config/nvim/` | AstroNvim v4+ with Lazy.nvim, Catppuccin Mocha theme |
 | AeroSpace | `dot_config/aerospace/aerospace.toml` | Tiling window manager with semantic workspaces |
 | Ghostty | `dot_config/ghostty/config`, `private_dot_terminfo/` | Terminal config using CommitMono Nerd Font; installs `xterm-ghostty` terminfo for Linux SSH hosts |
-| Herdr | `dot_config/herdr/config.toml`, `dot_config/mise/config.toml` | Agent terminal multiplexer, installed at a pinned version through mise |
+| Rex | `dot_config/rex/init.lua` | Terminal layout and Pi agent automation |
 | Git | `dot_gitconfig.tmpl` | SSH signing, neovim editor (templated home dir paths) |
 | Starship | `dot_config/starship.toml` | Minimal prompt configuration |
 | Mise | `dot_config/mise/config.toml` | Runtime/tool version manager (Bun, Go, Node, Python, npm packages) |
 | Worktrunk | `dot_config/worktrunk/config.toml`, `dot_config/fish/{functions,completions}/private_wt.fish` | Git worktrees under each repository's `.worktrees/` directory |
 | AI agent instructions | `dot_config/AGENTS.md.tmpl` | Shared global instructions, symlinked into Claude Code, Codex, and opencode |
-| Agent commands | `dot_local/agent-bin/`, `dot_zprofile`, `dot_bash_profile` | Commands only coding agents run, first on their `PATH`; `op` shows a Herdr notification naming the agent and its reason before a 1Password prompt |
+| Agent commands | `dot_local/agent-bin/`, `dot_zprofile`, `dot_bash_profile` | Commands only coding agents run, first on their `PATH`; `op` shows the reason for a 1Password prompt in a macOS notification |
 | Hindsight | `dot_config/hindsight/`, `dot_local/bin/executable_hindsight-up` | Agent memory server in Docker (slim API plus pgvector), with OpenRouter for every model call; `hindsight-up` reads the key from 1Password and starts it. Only the `global` bank's manifest lives here; a repository opts into its own bank with `git config hindsight.bank <bank>`, which the SessionStart hook reads. The CLI comes from mise |
-| OMP extensions | `dot_omp/private_agent/private_extensions/wtx.ts` | `/wtx` coordinates Worktrunk checkouts, Herdr workspaces, OMP relocation, and reverse cleanup |
 | VoiceInk | `.chezmoitemplates/voiceink/preferences.json`, `dot_local/bin/executable_voiceink-prefs` | Dictation modes, keyboard shortcuts and a few settings, written to VoiceInk's preferences on apply |
 
 ## AI Agent Instructions
@@ -123,28 +122,7 @@ Skillshare installs the shared `peer-consult` skill from
 `dstotijn/agent-skills/skills/peer-consult`; `dot_config/skillshare/metadata-seed.json`
 records that dependency. It defines the discussion workflow, not the transport.
 
-Dotfiles manage the transport skills directly:
-
-| Peer harness | Source path |
-|--------------|-------------|
-| Codex | `dot_claude/skills/codex-peer-transport/` |
-| Claude Code | `dot_codex/skills/claude-peer-transport/` |
-
-The shared agent instructions route user-requested consultations through these
-skills, including from OMP, Pi, and OpenCode. Each peer runs interactively in its
-own Herdr tab, in the driver's current workspace and directory, without changing
-focus. Follow-up rounds reuse the same live session. The driver reads the reply
-through `herdr agent read`, makes the decision, and closes its peer tab when done.
-Outside a Herdr-managed pane, consultation stops rather than silently using a
-headless process, tmux, or a native subagent.
-
-Codex uses a read-only sandbox with approvals disabled, built-in app connectors
-disabled, and each configured MCP server disabled explicitly. Its transport builds
-native options as a Fish argument list, not a quoted flag bundle, and checks
-Herdr's returned `argv` before submitting the brief. Claude uses a read/search-only
-tool allowlist with MCP and Chrome disabled; it cannot run shell commands or tests,
-so the driver performs runtime checks. The old acpx runners and stream renderers
-are retired, and `.chezmoiremove` removes their installed script directories.
+No local read-only peer transport is configured.
 
 ### HUD steering in Pi
 
@@ -199,19 +177,12 @@ and starts watching HUD automatically. Other Pi sessions keep their own model
 settings and do not watch HUD by default. On reopening, the launcher uses the
 same saved Pi session and the watcher resumes from its own receipt.
 
-For a live cutover, wait for the Claude feeder to finish its turn, then run
-`inbox-agent route-pi`. The feeder stays on Claude and queues its summaries
-until Pi is available. Stop the old orchestrator and pass its last HUD cursor
-to `--after`. The launcher refuses to start while the named Claude orchestrator
-is still running. Start the HUD adapter first and set `HUD_BIN` to a
-socket-capable build. To roll back, stop Pi and use `inbox-agent route-claude`;
-already queued Pi summaries remain in `~/.local/state/inbox/pi-outbox/`.
+Start the HUD adapter first and set `HUD_BIN` to a socket-capable build.
+For a fresh dashboard, `--after 0` reads from the beginning of its history.
 
 #### Pi inbox feeder
 
-`inbox-agent use-pi` stops the old Claude feeder after its current turn and
-preserves the source cursors and both outboxes. In Pi mode the LaunchAgent
-checks once a minute and starts the watcher as a hidden Rex pane in the
+The LaunchAgent checks once a minute and starts the watcher as a hidden Rex pane in the
 **Orchestrator** session. The watcher runs inside Rex for iCloud diary access.
 After a server restart, recovery waits for Rex and that session to be available;
 it does not start either one. The detached pane's logs remain available through
@@ -225,8 +196,7 @@ and submit a summary, but cannot run arbitrary commands, reply to peers, edit
 notes, or use MCP. It forwards requests for action to the orchestrator instead.
 The existing open-questions ledger is read-only. alink messages remain unread
 in alink; the feeder tracks processed message IDs locally to avoid resending
-them. `inbox-agent use-claude` restores the temporary Claude-to-Pi route after
-stopping the Pi watcher.
+them.
 
 For an already open orchestrator tab, `rex do -b "$REX_BLOCK" orchestrator_hud`
 opens the right-hand HUD pane if it is missing. This Rex version restores the
@@ -252,8 +222,6 @@ it. It reuses an existing Worktrunk checkout and refuses to launch a second
 worker while the old delegate tab is open or that matter is still linked.
 Close a finished or failed worker's tab before launching a replacement. Run
 with `--dry-run` to preview without creating a checkout, matter, or tab.
-The Herdr path is still available from Herdr; this does not change inbox
-or orchestrator routing.
 
 ### Machine-local instructions
 
@@ -280,8 +248,7 @@ Run `chezmoi apply` after editing it, since the rendered file is not a symlink. 
 4. `run_onchange_after_03_browse.sh.tmpl` — (macOS) Builds the pinned Browse CLI and unpacked extension, and prepares pairing
 5. `run_onchange_after_04_skillshare-lifecycle.sh.tmpl` — (macOS and Linux) Reconciles and syncs pinned public skills; syncs MCP entries on macOS only
 6. `run_after_05_omp-install.sh` — Installs OMP through Bun if missing and generates Fish completions
-7. `run_after_08_herdr-sound.sh.tmpl`: (macOS) Converts the Frog system sound to the MP3 that Herdr's notification config expects
-8. `run_onchange_after_09_voiceink-prefs.sh.tmpl`: (macOS) Writes the versioned VoiceInk preferences when they change
+7. `run_onchange_after_09_voiceink-prefs.sh.tmpl`: (macOS) Writes the versioned VoiceInk preferences when they change
 
 The `run_onchange_` scripts are Go templates that embed dependency hashes. The OMP after-script
 checks for a missing launcher on every `chezmoi apply`.

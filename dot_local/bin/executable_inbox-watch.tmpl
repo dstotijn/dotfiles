@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# Watch the inbox agent's sources and invoke its selected runtime, naming
-# the sources with new items. The prompt
-# carries only source names and counts, never item text, so alink peers and
-# GitHub users cannot inject instructions through it. The inbox agent started
-# by inbox-agent runs this in the background.
+# Watch inbox sources and wake the restricted Pi feeder for each batch.
 #
 # Sources:
 #   alink   unread messages, reported by `alink listen`. alink's read state
@@ -24,10 +20,8 @@ Usage: inbox-watch [--dry-run] [--once]
        inbox-watch github
        inbox-watch deliver-pi
 
-Without a command, watch alink, the diary and GitHub, and queue one prompt
-into the selected inbox runtime for each burst of new items. A runtime of
-"codex" in ~/.local/state/inbox/target.json selects the background Codex
-feeder; without that file, use the calling Claude Code session.
+Without a command, watch alink, the diary and GitHub and wake Pi
+for each burst of new items.
 
   --dry-run   Print each prompt instead of queueing it
   --once      Check every source once, print the prompt, and exit.
@@ -44,9 +38,6 @@ state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/inbox"
 diary_cursor_file="$state_dir/diary-cursor"
 github_cursor_file="$state_dir/github-cursor"
 alink_pending_file="$state_dir/alink-pending"
-target_file="$state_dir/target.json"
-runtime=claude
-[ ! -s "$target_file" ] || runtime=$(jq -er '.runtime' "$target_file")
 {{- if hasKey . "diary" }}
 vault={{ .diary.vault | squote }}
 diary_dir="${DIARY_VAULT:-$vault}/Diary"
@@ -54,10 +45,6 @@ diary_dir="${DIARY_VAULT:-$vault}/Diary"
 diary_dir="${DIARY_VAULT:+$DIARY_VAULT/Diary}"
 {{- end }}
 diary_interval="${INBOX_DIARY_INTERVAL:-300}"
-# diary-append touches this file, outside the vault, after each entry.
-diary_signal_file="$state_dir/diary-signal"
-diary_signal_seen=$(stat -f %m "$diary_signal_file" 2>/dev/null || echo 0)
-codex_diary_fallback="${INBOX_CODEX_DIARY_FALLBACK:-21600}"
 # Wait this long after the last new item before queueing a prompt, but never
 # longer than the burst limit after the first.
 settle=10
@@ -137,9 +124,6 @@ github_scan() {
 }
 
 if [ "${1:-}" = deliver-pi ]; then
-  [[ "$runtime" = claude || "$runtime" = pi ]] && jq -e '.delivery == "pi"' "$target_file" >/dev/null || {
-    printf 'Inbox is not configured to deliver to Pi.\n' >&2; exit 1;
-  }
   pending="$state_dir/pending-summary.md"
   [ -s "$pending" ] || exit 0
   outbox="$state_dir/pi-outbox"
@@ -177,37 +161,16 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-if ! $dry_run; then
-  case "$runtime" in
-    codex | pi) ;;
-    claude)
-      : "${CLAUDE_CODE_MESSAGING_SOCKET:?not running inside a Claude Code session; use --dry-run}"
-      : "${CLAUDE_CODE_MESSAGING_TOKEN:?not running inside a Claude Code session; use --dry-run}"
-      ;;
-    *) printf 'Unknown inbox runtime: %s\n' "$runtime" >&2; exit 1 ;;
-  esac
-fi
 mkdir -p "$state_dir"
 
-# Queue one prompt naming the given sources, such as "diary (3)".
 queue_prompt() {
-  local list prompt
-  printf -v list '%s, ' "$@"
-  list=${list%, }
-  prompt="Inbox run: $list. Process new items after each source's cursor."
   if $dry_run; then
-    printf '%s\n' "$prompt"
-    return
+    local list
+    printf -v list '%s, ' "$@"
+    printf 'Inbox run: %s. Process new items after each source’s cursor.\n' "${list%, }"
+  else
+    "$HOME/.local/bin/inbox-agent" triage
   fi
-  if [[ "$runtime" = codex || "$runtime" = pi ]]; then
-    "$HOME/.local/bin/inbox-agent" triage "$prompt"
-    return
-  fi
-  {
-    jq -cn --arg token "$CLAUDE_CODE_MESSAGING_TOKEN" '{type: "auth", token: $token}'
-    jq -cn --arg prompt "$prompt" '{type: "user", message: {role: "user", content: $prompt}}'
-  } | nc -U -w 2 "$CLAUDE_CODE_MESSAGING_SOCKET"
-  printf '%s queued: %s\n' "$(date +%H:%M:%S)" "$list"
 }
 
 if $once; then
@@ -250,19 +213,12 @@ mark_new() {
   last_new=$now
 }
 
-# A restarted Codex feeder must also pick up unread alink items and ledger
-# changes, even when no fresh event arrives from alink listen.
-if [[ "$runtime" = codex || "$runtime" = pi ]]; then
-  now=$(date +%s)
-  first_new=$now last_new=$now
-fi
+# Process anything left unread even if no live notification arrives.
+now=$(date +%s)
+first_new=$now last_new=$now
 
 while true; do
   now=$(date +%s)
-
-  if [ "$runtime" = codex ] && [ "$first_new" -eq 0 ] && [ -s "$state_dir/pending-summary.md" ]; then
-    "$HOME/.local/bin/inbox-agent" deliver || true
-  fi
 
   if [ -z "$alink_pid" ] || ! kill -0 "$alink_pid" 2>/dev/null; then
     alink listen --notify "$(printf '%q' "$self") alink-batch" >/dev/null &
@@ -275,18 +231,7 @@ while true; do
     mark_new
   fi
 
-  if [ "$runtime" = codex ]; then
-    # launchd cannot read the iCloud vault, and every check costs the Codex
-    # feeder a model turn. Wait for diary-append's signal outside the vault,
-    # with a slow check for entries written some other way.
-    signal=$(stat -f %m "$diary_signal_file" 2>/dev/null || echo 0)
-    if [ "$signal" != "$diary_signal_seen" ] || [ "$now" -ge "$next_diary" ]; then
-      diary_signal_seen=$signal
-      next_diary=$((now + codex_diary_fallback))
-      diary_new=1
-      mark_new
-    fi
-  elif [ "$now" -ge "$next_diary" ]; then
+  if [ "$now" -ge "$next_diary" ]; then
     next_diary=$((now + diary_interval))
     entries=$(diary_entries_after "$(cat "$diary_cursor_file" 2>/dev/null || true)")
     latest=$(tail -1 <<<"$entries")
@@ -330,13 +275,7 @@ while true; do
     { [ $((now - last_new)) -ge "$settle" ] || [ $((now - first_new)) -ge "$burst_limit" ]; }; then
     sources=()
     [ "$alink_new" -gt 0 ] && sources+=("alink ($alink_new)")
-    if [ "$diary_new" -gt 0 ]; then
-      if [ "$runtime" = codex ]; then
-        sources+=("diary (periodic check)")
-      else
-        sources+=("diary ($diary_new)")
-      fi
-    fi
+    [ "$diary_new" -gt 0 ] && sources+=("diary ($diary_new)")
     [ "$github_new" -gt 0 ] && sources+=("github ($github_new)")
     [ ${#sources[@]} -gt 0 ] || sources+=("startup (1)")
     if queue_prompt "${sources[@]}"; then

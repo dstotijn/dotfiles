@@ -30,25 +30,6 @@
             "timeout": 10
           }
         ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "~/.local/bin/herdr-agent-context",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "^(startup|resume|clear|compact|fork)$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "if [ -x \"$HOME/.claude/hooks/herdr-agent-state.sh\" ]; then \"$HOME/.claude/hooks/herdr-agent-state.sh\" session; fi",
-            "timeout": 10
-          }
-        ]
       }{{ template "rex-session-start" (dict
         "path" (joinPath .chezmoi.homeDir ".claude/settings.json")
         "agent" "claude") }}

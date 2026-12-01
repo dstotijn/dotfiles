@@ -7,7 +7,7 @@ Usage: orchestrator-rex --after EVENT_ID [--handoff FILE]
 
 Open the Pi orchestrator and HUD side by side in Rex. Pass the last event
 consumed by the old watcher on first launch. A resumed Pi session uses its
-own saved cursor. The command does not redirect the inbox feeder.
+own saved cursor.
 
 Optional environment: HUD_DB, HUD_BIN, HUD_AGENT_SOCKET,
 PI_ORCHESTRATOR_CWD, PI_ORCHESTRATOR_LABEL, XDG_STATE_HOME.
@@ -54,8 +54,6 @@ if [ "$db" -ef "$live_db" ]; then
     fi
   fi
   inbox=${inbox:-${XDG_STATE_HOME:-$HOME/.local/state}/inbox}
-  jq -e '(.runtime == "claude" or .runtime == "pi") and .delivery == "pi"' "$inbox/target.json" >/dev/null 2>&1 ||
-    die 'route the inbox to Pi before starting the live Pi orchestrator'
 fi
 
 umask 077

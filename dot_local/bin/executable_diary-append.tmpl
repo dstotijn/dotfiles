@@ -1,8 +1,8 @@
 {{ if hasKey . "diary" -}}
 #!/bin/sh
 # Append a dictated diary entry to today's diary note. VoiceInk runs this as a
-# custom command and passes the transcript on stdin. The diary agent started
-# by inbox-herdr-agent picks up new entries every five minutes.
+# custom command and passes the transcript on stdin. The Pi inbox watcher
+# checks for new diary entries every five minutes.
 set -eu
 PATH=/usr/bin:/bin
 
