@@ -67,21 +67,20 @@ chezmoi cd                 # Open shell in source directory
 
 ## AI Agent Instructions
 
-`dot_config/AGENTS.md.tmpl` renders to `~/.config/AGENTS.md`, which five harnesses read through symlinks:
+`dot_config/AGENTS.md.tmpl` renders to `~/.config/AGENTS.md`, which four harnesses read through symlinks:
 
 | Target | Source path |
 |--------|-------------|
 | `~/.claude/CLAUDE.md` | `dot_claude/symlink_CLAUDE.md.tmpl` |
 | `~/.codex/AGENTS.md` | `dot_codex/symlink_AGENTS.md.tmpl` |
 | `~/.config/opencode/AGENTS.md` | `dot_config/opencode/symlink_AGENTS.md.tmpl` |
-| `~/.omp/agent/AGENTS.md` | `dot_omp/private_agent/symlink_AGENTS.md.tmpl` |
 | `~/.pi/agent/AGENTS.md` | `dot_pi/agent/symlink_AGENTS.md.tmpl` |
 
 ### Browser automation
 
-All five harnesses use [Browse](https://github.com/anomalyco/browse) with the extension in
+All four harnesses use [Browse](https://github.com/anomalyco/browse) with the extension in
 ungoogled Chromium. Skillshare distributes its skill to every harness and registers the
-`browse` MCP server in Claude Code, Codex, and OpenCode. OMP and Pi use the same backend
+`browse` MCP server in Claude Code, Codex, and OpenCode. Pi uses the same backend
 through the `browse` CLI. `opencode-browser` is an alias used by the upstream skill.
 
 On macOS, `run_onchange_after_03_browse.sh.tmpl` builds the source revision pinned by the
@@ -104,8 +103,7 @@ folder again: Chromium remembers the resolved revision path, so reloading the ol
 alone does not select the new build. Run `browse relay restart` and restart the harnesses.
 
 Claude in Chrome is disabled by the user-config modifier and Fish launcher, with its
-tools denied in Claude Code's settings. OMP's built-in browser is disabled, and the
-agent-browser skill is excluded globally. The shared instructions prefer same-tab
+tools denied in Claude Code's settings. The agent-browser skill is excluded globally. The shared instructions prefer same-tab
 navigation because popup links can bring Chromium forward on macOS.
 
 To hide Chromium's debugging banner, fully quit Chromium with **⌘Q**, then run
@@ -247,11 +245,9 @@ Run `chezmoi apply` after editing it, since the rendered file is not a symlink. 
 3. `run_onchange_01_fisher.fish.tmpl` — Installs/updates Fisher plugins when fish_plugins changes
 4. `run_onchange_after_03_browse.sh.tmpl` — (macOS) Builds the pinned Browse CLI and unpacked extension, and prepares pairing
 5. `run_onchange_after_04_skillshare-lifecycle.sh.tmpl` — (macOS and Linux) Reconciles and syncs pinned public skills; syncs MCP entries on macOS only
-6. `run_after_05_omp-install.sh` — Installs OMP through Bun if missing and generates Fish completions
-7. `run_onchange_after_09_voiceink-prefs.sh.tmpl`: (macOS) Writes the versioned VoiceInk preferences when they change
+6. `run_onchange_after_09_voiceink-prefs.sh.tmpl`: (macOS) Writes the versioned VoiceInk preferences when they change
 
-The `run_onchange_` scripts are Go templates that embed dependency hashes. The OMP after-script
-checks for a missing launcher on every `chezmoi apply`.
+The `run_onchange_` scripts are Go templates that embed dependency hashes.
 
 ## VoiceInk
 
@@ -338,9 +334,7 @@ Based on AstroNvim v4 template. Most plugin configs under `dot_config/nvim/lua/p
 
 The fish config (`dot_config/fish/config.fish.tmpl`) initializes tools in order: Homebrew (macOS only) → 1Password CLI (macOS only) → mise → starship → zoxide → mcfly. Git abbreviations are defined there (gp, gd, gco, gst, etc.).
 
-Mise pins Bun, and the OMP after-script installs `@oh-my-pi/pi-coding-agent` into a dedicated Bun global directory. The script only installs OMP when its launcher is missing. Run `omp update` to upgrade OMP; the Fish wrapper refreshes completions after an update. Chezmoi does not pin or replace OMP's version.
-
-Claude Code, Codex, Pi, OMP, and OpenCode2 (also as `opencode` or `oc`) are launched through Fish functions that inject the
+Claude Code, Codex, Pi, and OpenCode2 (also as `opencode` or `oc`) are launched through Fish functions that inject the
 command-scoped Git configuration in `dot_config/git/agent.gitconfig.tmpl`. Agent commits use a
 dedicated signing-only SSH key at `~/.ssh/id_ed25519_agent_signing`; interactive Git continues to
 use the 1Password signer. The private key stays outside chezmoi and is provisioned from 1Password
@@ -351,11 +345,3 @@ as an unencrypted, mode `0600` file so native `ssh-keygen` can sign without OS-s
 `dot_codex/modify_private_config.toml` enforces GPT-6.1 Sol with high reasoning,
 alongside the existing global approval and sandbox defaults. The partial-file
 modifier preserves profiles, MCP settings, and other machine-specific state.
-
-## OMP Configuration
-
-`dot_omp/private_agent/modify_private_config.yml` manages model routing while preserving
-machine-local settings. Default, implementation, and advisor roles use GPT-6.1 Sol with High
-reasoning; lightweight roles use GPT-6.1 Sol with Low reasoning. The slow role uses GPT-6 Astra
-with High reasoning. Per-task effort overrides are disabled, and worker cards show the resolved
-model ID. Assigning the advisor role does not enable the advisor.

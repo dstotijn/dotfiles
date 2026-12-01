@@ -24,5 +24,11 @@ Library/LaunchAgents/com.github.dstotijn.inbox-herdr-agent.plist
 .pi/agent/extensions/herdr-context.ts
 .omp/agent/extensions/herdr-context.ts
 .omp/agent/extensions/wtx.ts
+.omp/agent/AGENTS.md
+.omp/agent/RULES.md
+.omp/agent/lsp.json
+.config/fish/functions/omp.fish
+.config/fish/completions/omp.fish
+.local/bin/gopls-lsp
 .claude/skills/codex-peer-transport
 .codex/skills/claude-peer-transport
