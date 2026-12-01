@@ -61,10 +61,12 @@ export default function (pi: ExtensionAPI) {
           `󰍛 ${Math.round(percent)}%`);
         const branch = data.getGitBranch();
         const branchLabel = git ? `  ${git}` : branch ? theme.fg("muted", `   ${branch}`) : "";
-        let right = [modelLabel, thinking, context].filter(Boolean).join("  ");
-        if (visibleWidth(right) >= width) right = [modelLabel, context].filter(Boolean).join("  ");
-        if (visibleWidth(right) >= width) right = modelLabel;
-        if (visibleWidth(right) > width) right = theme.fg("thinkingMedium", modelId);
+        const fastStatus = data.getExtensionStatuses().get("fast-mode");
+        const fast = fastStatus ? theme.fg("warning", fastStatus) : "";
+        let right = [fast, modelLabel, thinking, context].filter(Boolean).join("  ");
+        if (visibleWidth(right) >= width) right = [fast, modelLabel, context].filter(Boolean).join("  ");
+        if (visibleWidth(right) >= width) right = [fast, modelLabel].filter(Boolean).join("  ");
+        if (visibleWidth(right) > width) right = fast || theme.fg("thinkingMedium", modelId);
         const leftWidth = width - visibleWidth(right) - 2;
         const folder = theme.fg("bashMode", "󰉋 ") + (directory || theme.fg("bashMode", path));
         const left = leftWidth <= 0 ? "" : visibleWidth(folder + branchLabel) <= leftWidth
