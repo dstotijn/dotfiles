@@ -85,7 +85,7 @@ work_key=$(digest "$(digest "$primary")/$branch")
 thread=${thread:-delegate-$work_key}
 [[ "$thread" =~ ^[a-zA-Z0-9._:/-]+$ ]] || die 'invalid HUD matter ID'
 matter_key=$(digest "$thread")
-footer=$(printf 'Report progress and completion in HUD matter `%s` using `%s --db %s`. Write a concise headline and set the matter to done when finished or failed if blocked by an error. Whenever you need anything from David (a decision, an approval, or confirmation that something outside your checkout is done), ask with `hud ask` so the matter shows Needs you, never by setting waiting; set waiting only while you wait on another agent or a running process, and name it in --waiting-on. Answers to your questions arrive in this session automatically. Do not push or open pull requests unless asked.' "$thread" "$(printf '%q' "$hud")" "$(printf '%q' "$HUD_DB")")
+footer=$(printf 'Report progress and completion in HUD matter `%s` with the hud_status and hud_ask tools; they default to that matter. Set it to done when finished, or failed if blocked by an error. Whenever you need anything from David (a decision, an approval, or confirmation that something outside your checkout is done), use hud_ask, never waiting. Answers arrive in this session automatically. If those tools are missing, use `%s --db %s` with the same rules. Do not push or open pull requests unless asked.' "$thread" "$(printf '%q' "$hud")" "$(printf '%q' "$HUD_DB")")
 prompt="$brief"$'\n\n---\n'"$footer"
 
 if $dry_run; then

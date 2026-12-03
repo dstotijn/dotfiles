@@ -1,11 +1,15 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { execFile } from "node:child_process";
 import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { Type } from "typebox";
 import { checkDirectory, encode, readRecords, socketPath, validMatter } from "../hud-bridge/protocol.mjs";
 
 const entryType = "hud-link";
+// Records each matter this session created, updated or asked on, so answers and run-state sync follow all of them.
+const touchedType = "hud-touched";
 // Marks matters that this extension parked, so it only resumes those and never overrides a state an agent chose.
 const idleWaitingOn = "Pi session idle, waiting for input";
 const hudBin = process.env.HUD_BIN || join(homedir(), "projects/hud/target/release/hud");
@@ -15,19 +19,28 @@ type Matter = { state: string; revision: number; waiting_on: string | null; pend
 type Answer = { id: number; text: string; answer: string | null; status: string };
 
 const answerType = "hud-answer";
-// How often a linked session checks for answers to its own questions.
+// How often a session checks for answers to questions on the matters it tracks.
 const answerPollMs = 5_000;
 
 function hud(args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(hudBin, ["--db", hudDb, "--json", "--actor", "hud-link", ...args], { timeout: 5000 }, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(stdout);
+    execFile(hudBin, ["--db", hudDb, "--json", "--actor", "hud-link", ...args], { timeout: 5000 }, (error, stdout, stderr) => {
+      if (!error) return resolve(stdout);
+      // HUD reports errors as JSON on stdout or stderr; surface its message rather than the exit code.
+      for (const text of [stdout, stderr]) {
+        try {
+          const message = JSON.parse(text)?.error?.message;
+          if (message) return reject(new Error(message));
+        } catch {
+          // not JSON
+        }
+      }
+      reject(new Error((stderr || error.message).trim()));
     });
   });
 }
 
-// Keep the matter's state in step with whether Pi is running: working while it runs, waiting once it settles.
+// Keep a matter's state in step with whether Pi is running: working while it runs, waiting once it settles.
 // Only working <-> waiting(idle marker) transitions are made; needs_you, done, failed and agent-set waits stay put.
 async function syncRunState(threadId: string, running: boolean) {
   try {
@@ -44,6 +57,10 @@ async function syncRunState(threadId: string, running: boolean) {
   }
 }
 
+function text(value: string) {
+  return { content: [{ type: "text" as const, text: value }], details: {} };
+}
+
 type Binding = {
   threadId: string;
   ctx: ExtensionContext;
@@ -53,61 +70,86 @@ type Binding = {
 
 export default function (pi: ExtensionAPI) {
   let binding: Binding | undefined;
-
+  let session: ExtensionContext | undefined;
+  // Matters whose answers and run state this session follows: the linked one plus every matter it touched.
+  const tracked = new Set<string>();
+  // Answers already delivered, keyed by question ID (question IDs are global in HUD).
+  const seen = new Set<number>();
+  // Matters whose existing answers were recorded as seen, so tracking a matter never replays its old decisions.
+  const primed = new Set<string>();
   let answerTimer: ReturnType<typeof setTimeout> | undefined;
 
   function close() {
     const previous = binding;
     binding = undefined;
-    clearTimeout(answerTimer);
     if (!previous) return;
     clearTimeout(previous.retry);
     previous.socket?.destroy();
   }
 
-  // Question IDs whose answers this session already received, so each answer is delivered exactly once.
-  function deliveredAnswers(link: Binding) {
-    const seen = new Set<number>();
-    for (const entry of link.ctx.sessionManager.getEntries()) {
-      if (entry.type !== "custom_message" || entry.customType !== answerType) continue;
-      const d = entry.details as { threadId?: string; questionId?: number } | undefined;
-      if (d?.threadId === link.threadId && typeof d.questionId === "number") seen.add(d.questionId);
+  function restore(ctx: ExtensionContext) {
+    tracked.clear();
+    seen.clear();
+    primed.clear();
+    for (const entry of ctx.sessionManager.getEntries()) {
+      if (entry.type === "custom" && entry.customType === touchedType) {
+        const id = (entry.data as { threadId?: unknown } | undefined)?.threadId;
+        if (typeof id === "string" && validMatter(id)) tracked.add(id);
+      }
+      if (entry.type === "custom_message" && entry.customType === answerType) {
+        const d = entry.details as { questionId?: number } | undefined;
+        if (typeof d?.questionId === "number") seen.add(d.questionId);
+      }
     }
-    return seen;
   }
 
-  // Deliver answers to this matter's questions into the session, so an agent that asked through `hud ask` and went
-  // idle resumes on the answer instead of waiting for someone to relay it.
-  function watchAnswers(link: Binding) {
-    const seen = deliveredAnswers(link);
-    // A session that never received an answer yet starts after the answers that already exist, rather than
-    // replaying old decisions it may have read itself.
-    let primed = seen.size > 0;
-    const poll = async () => {
-      if (binding !== link) return;
+  // Track a matter for answers and run-state sync. The persisted entry makes tracking survive a reload or resume.
+  function track(threadId: string, asked?: number) {
+    if (asked !== undefined) primed.add(threadId);
+    if (tracked.has(threadId)) return;
+    tracked.add(threadId);
+    pi.appendEntry(touchedType, { threadId });
+  }
+
+  function target(matter: string | undefined) {
+    const id = matter?.trim() || binding?.threadId;
+    if (!id) throw new Error("This session is not linked to a HUD matter; pass matter explicitly.");
+    if (!validMatter(id)) throw new Error(`Invalid HUD matter ID: ${id}`);
+    return id;
+  }
+
+  // Deliver answers to questions on tracked matters into the session, so an agent that asked and went idle
+  // resumes on the answer instead of waiting for someone to relay it.
+  function scheduleAnswers() {
+    clearTimeout(answerTimer);
+    answerTimer = setTimeout(pollAnswers, answerPollMs).unref();
+  }
+
+  async function pollAnswers() {
+    for (const threadId of [...tracked]) {
       try {
-        const answers = (JSON.parse(await hud(["answers", link.threadId])) as Answer[])
+        const answers = (JSON.parse(await hud(["answers", threadId])) as Answer[])
           .filter((a) => a.status === "answered").sort((x, y) => x.id - y.id);
-        if (!primed) {
-          for (const a of answers) seen.add(a.id);
-          primed = true;
-        } else {
-          for (const a of answers.filter((a) => !seen.has(a.id))) {
-            seen.add(a.id);
-            pi.sendMessage({
-              customType: answerType,
-              content: `HUD answer for ${link.threadId}, question ${a.id} ("${a.text}"):\n${a.answer ?? "(no text)"}`,
-              display: true,
-              details: { threadId: link.threadId, questionId: a.id },
-            }, { triggerTurn: true, deliverAs: "followUp" });
-          }
+        if (!primed.has(threadId)) {
+          // First look at a matter tracked before this session asked anything: skip decisions it may have read.
+          if (!answers.some((a) => seen.has(a.id))) for (const a of answers) seen.add(a.id);
+          primed.add(threadId);
+          continue;
+        }
+        for (const a of answers.filter((a) => !seen.has(a.id))) {
+          seen.add(a.id);
+          pi.sendMessage({
+            customType: answerType,
+            content: `HUD answer for ${threadId}, question ${a.id} ("${a.text}"):\n${a.answer ?? "(no text)"}`,
+            display: true,
+            details: { threadId, questionId: a.id },
+          }, { triggerTurn: true, deliverAs: "followUp" });
         }
       } catch {
         // HUD unavailable; try again on the next tick.
       }
-      if (binding === link) answerTimer = setTimeout(poll, answerPollMs).unref();
-    };
-    void poll();
+    }
+    if (session) scheduleAnswers();
   }
 
   function connect(link: Binding) {
@@ -161,9 +203,9 @@ export default function (pi: ExtensionAPI) {
   function link(threadId: string, ctx: ExtensionContext) {
     close();
     binding = { threadId, ctx };
+    track(threadId);
     ctx.ui.setStatus(entryType, `HUD ${threadId} · connecting`);
     connect(binding);
-    watchAnswers(binding);
   }
 
   function remember(threadId: string | null, ctx: ExtensionContext) {
@@ -174,6 +216,137 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.setStatus(entryType, undefined);
     }
   }
+
+  // Steer another agent's linked Pi session through the adapter, the same path the dashboard uses.
+  function steer(threadId: string, message: string) {
+    return new Promise<void>((resolve, reject) => {
+      checkDirectory(socketPath);
+      const socket = createConnection(socketPath);
+      const timer = setTimeout(() => { socket.destroy(); reject(new Error("HUD adapter did not answer")); }, 3000);
+      socket.once("error", (error) => { clearTimeout(timer); reject(error); });
+      socket.once("connect", () => socket.write(encode({ action: "steer", thread_id: threadId, message })));
+      readRecords(socket, (reply) => {
+        clearTimeout(timer);
+        socket.destroy();
+        if (reply.ok === true) resolve();
+        else reject(new Error(typeof reply.error === "string" ? reply.error : "Steering failed"));
+      }, (error) => { clearTimeout(timer); reject(error); });
+    });
+  }
+
+  const matterParam = Type.Optional(Type.String({
+    description: "HUD matter ID. Defaults to the matter this session is linked to.",
+  }));
+
+  pi.registerTool({
+    name: "hud_status",
+    label: "HUD status",
+    description: "Report progress on a HUD matter: a short headline and optionally its state. Use state done when " +
+      "finished, failed when blocked by an error, and waiting only while you wait on another agent or a running process " +
+      "(name it in waiting_on). Never use waiting for something David must do; use hud_ask for that.",
+    promptSnippet: "Report progress and state on a HUD matter (defaults to the linked matter)",
+    promptGuidelines: [
+      "Use hud_status to report progress on HUD instead of running the hud binary through bash.",
+      "Use hud_ask, not hud_status with waiting, whenever David has to decide, approve or confirm something.",
+    ],
+    parameters: Type.Object({
+      headline: Type.String({ minLength: 1, maxLength: 400 }),
+      state: Type.Optional(StringEnum(["working", "waiting", "done", "failed"] as const)),
+      waiting_on: Type.Optional(Type.String({ description: "Required with state waiting: the agent or process you wait on." })),
+      links: Type.Optional(Type.Array(Type.String(), { description: "Replaces the matter's links." })),
+      matter: matterParam,
+    }),
+    async execute(_id, params) {
+      const threadId = target(params.matter);
+      if (params.state === "waiting" && !params.waiting_on?.trim()) {
+        throw new Error("state waiting needs waiting_on naming the agent or process; use hud_ask for anything David must do.");
+      }
+      const args = ["update", threadId, "--headline", params.headline];
+      if (params.state) args.push("--state", params.state);
+      if (params.state === "waiting") args.push("--waiting-on", params.waiting_on!.trim());
+      for (const url of params.links ?? []) args.push("--link", url);
+      const matter = JSON.parse(await hud(args)) as Matter;
+      track(threadId);
+      return text(`${threadId} is ${matter.state}: ${params.headline}`);
+    },
+  });
+
+  pi.registerTool({
+    name: "hud_ask",
+    label: "HUD ask",
+    description: "Ask David a question in HUD. The matter shows Needs you until he answers; the answer arrives in this " +
+      "session automatically as a follow-up message, so end your turn after asking instead of polling. Use it for any " +
+      "decision, approval, or confirmation that something outside your checkout is done.",
+    promptSnippet: "Ask David a decision or confirmation in HUD; the answer arrives in this session",
+    promptGuidelines: [
+      "Use hud_ask with context, proposed options and a recommended option whenever you need anything from David.",
+    ],
+    parameters: Type.Object({
+      question: Type.String({ minLength: 1, maxLength: 500 }),
+      context: Type.String({ description: "Plain-language background David needs to decide, without internal jargon." }),
+      options: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: 6 })),
+      recommended: Type.Optional(Type.Integer({ minimum: 1, description: "One-based index into options." })),
+      replace: Type.Optional(Type.Boolean({ description: "Cancel this matter's pending question and ask this one instead." })),
+      matter: matterParam,
+    }),
+    async execute(_id, params) {
+      const threadId = target(params.matter);
+      const args = ["ask", threadId, "--question", params.question, "--context", params.context];
+      for (const option of params.options ?? []) args.push("--option", option);
+      if (params.recommended !== undefined) args.push("--recommended", String(params.recommended));
+      if (params.replace) args.push("--replace");
+      const matter = JSON.parse(await hud(args)) as Matter & { pending_question?: { id: number } };
+      track(threadId, matter.pending_question?.id);
+      return text(`Asked on ${threadId} (question ${matter.pending_question?.id}). The answer will arrive in this session.`);
+    },
+  });
+
+  pi.registerTool({
+    name: "hud_create",
+    label: "HUD create",
+    description: "Create a new HUD matter for a separate topic you will report on, and track it in this session. " +
+      "Report on your linked matter instead unless the topic needs its own decision or record.",
+    parameters: Type.Object({
+      id: Type.String({ pattern: "^[A-Za-z0-9._:/-]+$", description: "Stable, descriptive matter ID." }),
+      title: Type.String({ minLength: 1, maxLength: 120 }),
+      headline: Type.String({ minLength: 1, maxLength: 400 }),
+      links: Type.Optional(Type.Array(Type.String())),
+    }),
+    async execute(_id, params) {
+      const owner = session?.sessionManager.getSessionName() || binding?.threadId || "pi";
+      const args = ["create", params.id, "--title", params.title, "--owner", owner, "--headline", params.headline];
+      for (const url of params.links ?? []) args.push("--link", url);
+      await hud(args);
+      track(params.id);
+      return text(`Created and tracking ${params.id}.`);
+    },
+  });
+
+  pi.registerTool({
+    name: "hud_show",
+    label: "HUD show",
+    description: "Read a HUD matter: state, headline, waiting_on, links and any pending question.",
+    parameters: Type.Object({ matter: matterParam }),
+    async execute(_id, params) {
+      return text(await hud(["show", target(params.matter)]));
+    },
+  });
+
+  pi.registerTool({
+    name: "hud_steer",
+    label: "HUD steer",
+    description: "Send a message to the Pi agent linked to another HUD matter, for example to hand a reviewer the next " +
+      "milestone. Fails when no live session is linked to that matter.",
+    parameters: Type.Object({
+      matter: Type.String({ description: "The other agent's HUD matter ID." }),
+      message: Type.String({ minLength: 1, maxLength: 16000 }),
+    }),
+    async execute(_id, params) {
+      const threadId = target(params.matter);
+      await steer(threadId, params.message);
+      return text(`Delivered to the agent on ${threadId}.`);
+    },
+  });
 
   pi.registerFlag("hud-matter", {
     description: "Link a newly started Pi session to this HUD matter",
@@ -200,6 +373,9 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_start", (event, ctx) => {
+    session = ctx;
+    restore(ctx);
+    scheduleAnswers();
     const sessionId = ctx.sessionManager.getSessionId();
     for (const entry of ctx.sessionManager.getEntries().reverse()) {
       if (entry.type !== "custom" || entry.customType !== entryType) continue;
@@ -216,10 +392,14 @@ export default function (pi: ExtensionAPI) {
     }
   });
   pi.on("agent_start", () => {
-    if (binding) void syncRunState(binding.threadId, true);
+    for (const threadId of tracked) void syncRunState(threadId, true);
   });
   pi.on("agent_settled", () => {
-    if (binding) void syncRunState(binding.threadId, false);
+    for (const threadId of tracked) void syncRunState(threadId, false);
   });
-  pi.on("session_shutdown", close);
+  pi.on("session_shutdown", () => {
+    session = undefined;
+    clearTimeout(answerTimer);
+    close();
+  });
 }
