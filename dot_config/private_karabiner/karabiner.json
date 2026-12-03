@@ -12,6 +12,18 @@
                 },
                 "rules": [
                     {
+                        "description": "Bare § → VoiceInk recording shortcut (Option+§ key)",
+                        "manipulators": [
+                            {
+                                "type": "basic",
+                                "from": { "key_code": "non_us_backslash" },
+                                "to": [
+                                    { "key_code": "non_us_backslash", "modifiers": ["left_option"] }
+                                ]
+                            }
+                        ]
+                    },
+                    {
                         "description": "Hold Caps Lock → Hyper; double-tap → Ctrl+Space (tmux prefix)",
                         "manipulators": [
                             {
