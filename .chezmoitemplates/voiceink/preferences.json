@@ -11,7 +11,7 @@
   "Shortcut_primaryRecording": {
     "keyCode": 10,
     "kind": "key",
-    "modifierFlagsRawValue": 524288
+    "modifierFlagsRawValue": 262144
   },
   "modeConfigurationsV2": [
     {

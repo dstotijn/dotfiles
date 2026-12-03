@@ -12,13 +12,13 @@
                 },
                 "rules": [
                     {
-                        "description": "Bare § → VoiceInk recording shortcut (Option+§ key)",
+                        "description": "Bare § → VoiceInk recording shortcut (Control+§ key)",
                         "manipulators": [
                             {
                                 "type": "basic",
                                 "from": { "key_code": "non_us_backslash" },
                                 "to": [
-                                    { "key_code": "non_us_backslash", "modifiers": ["left_option"] }
+                                    { "key_code": "non_us_backslash", "modifiers": ["left_control"] }
                                 ]
                             }
                         ]
