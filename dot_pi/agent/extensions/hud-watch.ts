@@ -70,6 +70,9 @@ export default function (pi: ExtensionAPI) {
 
   function start(ctx: ExtensionContext, settings: Settings) {
     stop();
+    // A manually started watch has no inbox setting; use the feeder's state directory when the session has one.
+    const inboxEnv = process.env.PI_INBOX_STATE_DIR;
+    if (!settings.inbox && inboxEnv && isAbsolute(inboxEnv)) settings = { ...settings, inbox: inboxEnv };
     if (settings.orchestrator) {
       role = readFileSync(new URL("../hud-bridge/orchestrator.md", import.meta.url), "utf8") +
         `\nDashboard paths for shell commands: HUD_BIN=${JSON.stringify(settings.bin)}, HUD_DB=${JSON.stringify(settings.db)}.`;
