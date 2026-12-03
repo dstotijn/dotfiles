@@ -3,6 +3,7 @@
 # Reload launchd agents when their definitions change.
 # com.github.dstotijn.alink.plist hash: {{ include "private_Library/LaunchAgents/com.github.dstotijn.alink.plist.tmpl" | sha256sum }}
 # com.github.dstotijn.inbox-agent.plist hash: {{ include "private_Library/LaunchAgents/com.github.dstotijn.inbox-agent.plist.tmpl" | sha256sum }}
+# com.github.dstotijn.hud-adapter.plist hash: {{ include "private_Library/LaunchAgents/com.github.dstotijn.hud-adapter.plist.tmpl" | sha256sum }}
 set -eu
 
 domain="gui/$(id -u)"
@@ -13,7 +14,7 @@ for label in com.github.dstotijn.alink-herdr-agent com.github.dstotijn.diary-her
   launchctl bootout "$domain/$label" 2>/dev/null || true
 done
 
-for label in com.github.dstotijn.alink com.github.dstotijn.inbox-agent; do
+for label in com.github.dstotijn.alink com.github.dstotijn.inbox-agent com.github.dstotijn.hud-adapter; do
   launchctl bootout "$domain/$label" 2>/dev/null || true
   # bootout returns before the service is removed; bootstrapping too early
   # fails with "Input/output error".

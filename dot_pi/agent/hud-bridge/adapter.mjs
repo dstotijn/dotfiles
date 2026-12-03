@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { createServer } from "node:net";
+import { lstatSync, mkdirSync, unlinkSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -53,6 +53,22 @@ async function request({ action, thread_id, message }) {
   else await steer(matches[0], message);
 }
 
+// A crash leaves the socket file behind, and listen then fails with EADDRINUSE. Remove it only when no adapter
+// answers on it, so a second adapter still refuses to start next to a live one.
+async function clearStaleSocket() {
+  try {
+    if (!lstatSync(socketPath).isSocket()) return;
+  } catch {
+    return;
+  }
+  const live = await new Promise((resolve) => {
+    const probe = connect(socketPath);
+    probe.once("connect", () => { probe.destroy(); resolve(true); });
+    probe.once("error", () => resolve(false));
+  });
+  if (!live) unlinkSync(socketPath);
+}
+
 const server = createServer((socket) => {
   connections.add(socket);
   let first = true;
@@ -100,6 +116,7 @@ try {
     console.error(`HUD agent adapter: ${error.message}`);
     process.exitCode = 1;
   });
+  await clearStaleSocket();
   server.listen(socketPath, () => console.log(`HUD agent adapter listening on ${socketPath}`));
 } catch (error) {
   console.error(`HUD agent adapter: ${error.message}`);
