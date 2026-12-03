@@ -12,6 +12,11 @@ const hudBin = process.env.HUD_BIN || join(homedir(), "projects/hud/target/relea
 const hudDb = process.env.HUD_DB || join(homedir(), ".local/share/hud/orchestrator.sqlite3");
 
 type Matter = { state: string; revision: number; waiting_on: string | null; pending_question: unknown };
+type Answer = { id: number; text: string; answer: string | null; status: string };
+
+const answerType = "hud-answer";
+// How often a linked session checks for answers to its own questions.
+const answerPollMs = 5_000;
 
 function hud(args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -49,12 +54,60 @@ type Binding = {
 export default function (pi: ExtensionAPI) {
   let binding: Binding | undefined;
 
+  let answerTimer: ReturnType<typeof setTimeout> | undefined;
+
   function close() {
     const previous = binding;
     binding = undefined;
+    clearTimeout(answerTimer);
     if (!previous) return;
     clearTimeout(previous.retry);
     previous.socket?.destroy();
+  }
+
+  // Question IDs whose answers this session already received, so each answer is delivered exactly once.
+  function deliveredAnswers(link: Binding) {
+    const seen = new Set<number>();
+    for (const entry of link.ctx.sessionManager.getEntries()) {
+      if (entry.type !== "custom_message" || entry.customType !== answerType) continue;
+      const d = entry.details as { threadId?: string; questionId?: number } | undefined;
+      if (d?.threadId === link.threadId && typeof d.questionId === "number") seen.add(d.questionId);
+    }
+    return seen;
+  }
+
+  // Deliver answers to this matter's questions into the session, so an agent that asked through `hud ask` and went
+  // idle resumes on the answer instead of waiting for someone to relay it.
+  function watchAnswers(link: Binding) {
+    const seen = deliveredAnswers(link);
+    // A session that never received an answer yet starts after the answers that already exist, rather than
+    // replaying old decisions it may have read itself.
+    let primed = seen.size > 0;
+    const poll = async () => {
+      if (binding !== link) return;
+      try {
+        const answers = (JSON.parse(await hud(["answers", link.threadId])) as Answer[])
+          .filter((a) => a.status === "answered").sort((x, y) => x.id - y.id);
+        if (!primed) {
+          for (const a of answers) seen.add(a.id);
+          primed = true;
+        } else {
+          for (const a of answers.filter((a) => !seen.has(a.id))) {
+            seen.add(a.id);
+            pi.sendMessage({
+              customType: answerType,
+              content: `HUD answer for ${link.threadId}, question ${a.id} ("${a.text}"):\n${a.answer ?? "(no text)"}`,
+              display: true,
+              details: { threadId: link.threadId, questionId: a.id },
+            }, { triggerTurn: true, deliverAs: "followUp" });
+          }
+        }
+      } catch {
+        // HUD unavailable; try again on the next tick.
+      }
+      if (binding === link) answerTimer = setTimeout(poll, answerPollMs).unref();
+    };
+    void poll();
   }
 
   function connect(link: Binding) {
@@ -110,6 +163,7 @@ export default function (pi: ExtensionAPI) {
     binding = { threadId, ctx };
     ctx.ui.setStatus(entryType, `HUD ${threadId} · connecting`);
     connect(binding);
+    watchAnswers(binding);
   }
 
   function remember(threadId: string | null, ctx: ExtensionContext) {
