@@ -7,5 +7,6 @@ jq -s 'first // {} | . + {
   defaultThinkingLevel: "medium",
   theme: "catppuccin-mocha",
   quietStartup: "header",
-  editorPaddingX: 2
+  editorPaddingX: 2,
+  retry: ((.retry // {}) + { enabled: true })
 }'
