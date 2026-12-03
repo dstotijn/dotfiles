@@ -1,8 +1,43 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { execFile } from "node:child_process";
 import { createConnection, type Socket } from "node:net";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { checkDirectory, encode, readRecords, socketPath, validMatter } from "../hud-bridge/protocol.mjs";
 
 const entryType = "hud-link";
+// Marks matters that this extension parked, so it only resumes those and never overrides a state an agent chose.
+const idleWaitingOn = "Pi session idle, waiting for input";
+const hudBin = process.env.HUD_BIN || join(homedir(), "projects/hud/target/release/hud");
+const hudDb = process.env.HUD_DB || join(homedir(), ".local/share/hud/orchestrator.sqlite3");
+
+type Matter = { state: string; revision: number; waiting_on: string | null; pending_question: unknown };
+
+function hud(args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(hudBin, ["--db", hudDb, "--json", "--actor", "hud-link", ...args], { timeout: 5000 }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(stdout);
+    });
+  });
+}
+
+// Keep the matter's state in step with whether Pi is running: working while it runs, waiting once it settles.
+// Only working <-> waiting(idle marker) transitions are made; needs_you, done, failed and agent-set waits stay put.
+async function syncRunState(threadId: string, running: boolean) {
+  try {
+    const matter = JSON.parse(await hud(["show", threadId])) as Matter;
+    if (matter.pending_question) return;
+    const revision = String(matter.revision);
+    if (!running && matter.state === "working") {
+      await hud(["update", threadId, "--state", "waiting", "--waiting-on", idleWaitingOn, "--expected-revision", revision]);
+    } else if (running && matter.state === "waiting" && matter.waiting_on === idleWaitingOn) {
+      await hud(["update", threadId, "--state", "working", "--expected-revision", revision]);
+    }
+  } catch {
+    // HUD state is advisory; a failed or raced sync must never disturb the Pi session.
+  }
+}
 
 type Binding = {
   threadId: string;
@@ -125,6 +160,12 @@ export default function (pi: ExtensionAPI) {
     if (event.reason === "startup" && typeof matter === "string" && validMatter(matter)) {
       remember(matter, ctx);
     }
+  });
+  pi.on("agent_start", () => {
+    if (binding) void syncRunState(binding.threadId, true);
+  });
+  pi.on("agent_settled", () => {
+    if (binding) void syncRunState(binding.threadId, false);
   });
   pi.on("session_shutdown", close);
 }
