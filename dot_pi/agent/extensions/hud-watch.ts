@@ -227,18 +227,25 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     const cursor = pi.getFlag("orchestrator-cursor");
-    if (event.reason !== "startup" || typeof cursor !== "string") return;
-    try {
-      if (!/^\d+$/.test(cursor) || !isCursor(Number(cursor))) throw new Error("Invalid orchestrator HUD cursor");
-      const inbox = process.env.PI_INBOX_STATE_DIR;
-      if (inbox && !isAbsolute(inbox)) throw new Error("PI_INBOX_STATE_DIR must be absolute");
-      const settings = { sessionId, ...dashboard(), after: Number(cursor), orchestrator: true, inbox };
-      pi.appendEntry(settingType, settings);
-      start(ctx, settings);
-      ctx.ui.notify(`Orchestrator · watching HUD after event ${cursor}`, "info");
-    } catch (error) {
-      ctx.ui.notify((error as Error).message, "error");
-    }
+    if (typeof cursor !== "string") return;
+    // The orchestrator role belongs to the process, not to one session file: a new, resumed, forked or reloaded
+    // session without its own watch setting keeps watching. Startup uses the cursor it was given; a later switch
+    // starts after the latest event, since the previous session already received the earlier ones.
+    void (async () => {
+      try {
+        if (!/^\d+$/.test(cursor) || !isCursor(Number(cursor))) throw new Error("Invalid orchestrator HUD cursor");
+        const inbox = process.env.PI_INBOX_STATE_DIR;
+        if (inbox && !isAbsolute(inbox)) throw new Error("PI_INBOX_STATE_DIR must be absolute");
+        const paths = dashboard();
+        const after = event.reason === "startup" ? Number(cursor) : (await history(paths, 0)).at(-1)?.id ?? 0;
+        const settings = { sessionId, ...paths, after, orchestrator: true, inbox };
+        pi.appendEntry(settingType, settings);
+        start(ctx, settings);
+        ctx.ui.notify(`Orchestrator · watching HUD after event ${after}`, "info");
+      } catch (error) {
+        ctx.ui.notify((error as Error).message, "error");
+      }
+    })();
   });
   pi.on("session_shutdown", stop);
 }
