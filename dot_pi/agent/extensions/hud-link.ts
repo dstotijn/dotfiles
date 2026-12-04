@@ -241,9 +241,10 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "hud_status",
     label: "HUD status",
-    description: "Report progress on a HUD matter: a short headline and optionally its state. Use state done when " +
-      "finished, failed when blocked by an error, and waiting only while you wait on another agent or a running process " +
-      "(name it in waiting_on). Never use waiting for something David must do; use hud_ask for that.",
+    description: "Report progress on a HUD matter: a short headline and optionally its state. Use failed when blocked " +
+      "by an error, and waiting only while you wait on another agent or a running process (name it in waiting_on). " +
+      "Use done only when David has said the work is finished. Never use waiting for something David must do; use " +
+      "hud_ask for that.",
     promptSnippet: "Report progress and state on a HUD matter (defaults to the linked matter)",
     promptGuidelines: [
       "Use hud_status to report progress on HUD instead of running the hud binary through bash.",
