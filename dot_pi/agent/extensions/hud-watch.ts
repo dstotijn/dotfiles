@@ -133,8 +133,16 @@ export default function (pi: ExtensionAPI) {
         // Bound each turn's batch, but advance past ignored actors as well.
         const batch = events.slice(0, 20);
         const through = batch.at(-1)?.id ?? cursor;
-        const relevant = batch.filter((event) => event.actor === "david" &&
-          (event.kind === "answered" || event.kind === "updated"));
+        // hud-link already delivers answers to questions this session asked; forwarding them too doubles them.
+        const asked = new Set<number>();
+        for (const entry of ctx.sessionManager.getEntries()) {
+          if (entry.type !== "custom" || entry.customType !== "hud-touched") continue;
+          const id = (entry.data as { questionId?: unknown } | undefined)?.questionId;
+          if (typeof id === "number") asked.add(id);
+        }
+        // The dashboard records David as "human" unless it was started with --actor david; accept both.
+        const relevant = batch.filter((event) => (event.actor === "david" || event.actor === "human") &&
+          (event.kind === "updated" || (event.kind === "answered" && !(event.question && asked.has(event.question.id)))));
         if (!relevant.length) {
           cursor = through;
           deliverInbox();

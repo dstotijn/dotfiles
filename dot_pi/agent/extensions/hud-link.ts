@@ -8,7 +8,7 @@ import { Type } from "typebox";
 import { checkDirectory, encode, readRecords, socketPath, validMatter } from "../hud-bridge/protocol.mjs";
 
 const entryType = "hud-link";
-// Records each matter this session created, updated or asked on, so answers and run-state sync follow all of them.
+// Records each matter this session created, updated or asked on, and which questions it asked, so answers follow them.
 const touchedType = "hud-touched";
 // Marks matters that this extension parked, so it only resumes those and never overrides a state an agent chose.
 const idleWaitingOn = "Pi session idle, waiting for input";
@@ -16,9 +16,11 @@ const hudBin = process.env.HUD_BIN || join(homedir(), "projects/hud/target/relea
 const hudDb = process.env.HUD_DB || join(homedir(), ".local/share/hud/orchestrator.sqlite3");
 
 type Matter = { state: string; revision: number; waiting_on: string | null; pending_question: unknown };
-type Answer = { id: number; text: string; answer: string | null; status: string };
+type Answer = { id: number; text: string; answer: string | null; status: string; resolved_at: string | null };
 
 const answerType = "hud-answer";
+// Records when this session began receiving answers on its linked matter.
+const sinceType = "hud-answers-since";
 // How often a session checks for answers to questions on the matters it tracks.
 const answerPollMs = 5_000;
 
@@ -75,8 +77,10 @@ export default function (pi: ExtensionAPI) {
   const tracked = new Set<string>();
   // Answers already delivered, keyed by question ID (question IDs are global in HUD).
   const seen = new Set<number>();
-  // Matters whose existing answers were recorded as seen, so tracking a matter never replays its old decisions.
-  const primed = new Set<string>();
+  // Questions this session asked. On matters other than the linked one, only their answers are delivered here.
+  const asked = new Set<number>();
+  // When this session started receiving answers on its linked matter; earlier answers belong to an earlier session.
+  let answersSince = Date.now();
   let answerTimer: ReturnType<typeof setTimeout> | undefined;
 
   function close() {
@@ -90,22 +94,40 @@ export default function (pi: ExtensionAPI) {
   function restore(ctx: ExtensionContext) {
     tracked.clear();
     seen.clear();
-    primed.clear();
+    asked.clear();
+    let since: number | undefined;
     for (const entry of ctx.sessionManager.getEntries()) {
+      if (entry.type === "custom" && entry.customType === sinceType) {
+        const at = (entry.data as { at?: unknown } | undefined)?.at;
+        if (typeof at === "number" && since === undefined) since = at;
+      }
       if (entry.type === "custom" && entry.customType === touchedType) {
-        const id = (entry.data as { threadId?: unknown } | undefined)?.threadId;
-        if (typeof id === "string" && validMatter(id)) tracked.add(id);
+        const data = entry.data as { threadId?: unknown; questionId?: unknown } | undefined;
+        if (typeof data?.threadId === "string" && validMatter(data.threadId)) tracked.add(data.threadId);
+        if (typeof data?.questionId === "number") asked.add(data.questionId);
       }
       if (entry.type === "custom_message" && entry.customType === answerType) {
         const d = entry.details as { questionId?: number } | undefined;
         if (typeof d?.questionId === "number") seen.add(d.questionId);
       }
     }
+    // A new session starts now. A session from before this record existed also starts now, so a reload never
+    // replays answers that were relayed by hand before answers were delivered automatically.
+    if (since === undefined) {
+      since = Date.now();
+      pi.appendEntry(sinceType, { at: since });
+    }
+    answersSince = since;
   }
 
   // Track a matter for answers and run-state sync. The persisted entry makes tracking survive a reload or resume.
-  function track(threadId: string, asked?: number) {
-    if (asked !== undefined) primed.add(threadId);
+  function track(threadId: string, questionId?: number) {
+    if (questionId !== undefined && !asked.has(questionId)) {
+      asked.add(questionId);
+      tracked.add(threadId);
+      pi.appendEntry(touchedType, { threadId, questionId });
+      return;
+    }
     if (tracked.has(threadId)) return;
     tracked.add(threadId);
     pi.appendEntry(touchedType, { threadId });
@@ -128,15 +150,14 @@ export default function (pi: ExtensionAPI) {
   async function pollAnswers() {
     for (const threadId of [...tracked]) {
       try {
+        const linked = binding?.threadId === threadId;
         const answers = (JSON.parse(await hud(["answers", threadId])) as Answer[])
           .filter((a) => a.status === "answered").sort((x, y) => x.id - y.id);
-        if (!primed.has(threadId)) {
-          // First look at a matter tracked before this session asked anything: skip decisions it may have read.
-          if (!answers.some((a) => seen.has(a.id))) for (const a of answers) seen.add(a.id);
-          primed.add(threadId);
-          continue;
-        }
         for (const a of answers.filter((a) => !seen.has(a.id))) {
+          // The linked matter's agent gets every answer on it; on other matters, only answers to its own questions.
+          // A replacement session that links later still receives answers given since it started.
+          const mine = asked.has(a.id) || (linked && Date.parse(a.resolved_at ?? "") >= answersSince);
+          if (!mine) continue;
           seen.add(a.id);
           pi.sendMessage({
             customType: answerType,
@@ -399,11 +420,12 @@ export default function (pi: ExtensionAPI) {
       remember(matter, ctx);
     }
   });
+  // Only the linked matter reflects this session's run state; another session owns the state of matters it only touched.
   pi.on("agent_start", () => {
-    for (const threadId of tracked) void syncRunState(threadId, true);
+    if (binding) void syncRunState(binding.threadId, true);
   });
   pi.on("agent_settled", () => {
-    for (const threadId of tracked) void syncRunState(threadId, false);
+    if (binding) void syncRunState(binding.threadId, false);
   });
   pi.on("session_shutdown", () => {
     session = undefined;

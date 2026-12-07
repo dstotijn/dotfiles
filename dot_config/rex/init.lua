@@ -120,7 +120,7 @@ local hud_command = {
   "/usr/bin/env",
   "HUD_AGENT_SOCKET=" .. home .. "/.local/state/hud-agent/adapter.sock",
   home .. "/projects/hud/target/release/hud",
-  "--db", home .. "/.local/share/hud/orchestrator.sqlite3", "tui",
+  "--db", home .. "/.local/share/hud/orchestrator.sqlite3", "--actor", "david", "tui",
 }
 
 rex.action{
