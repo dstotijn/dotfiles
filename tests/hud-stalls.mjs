@@ -98,13 +98,16 @@ test("HUD stall alerts reach only the orchestrator and only once per episode", {
   };
   const worker = (id) => start(`worker-${id}`, link, { "hud-matter": id });
 
-  for (const id of ["orphan", "idle", "blocked", "peer", "broken", "human-question", "process", "busy", "closed", "legacy"]) {
+  for (const id of ["orphan", "idle", "blocked", "peer", "broken", "human-question", "unlinked-question",
+    "process", "unlinked-process", "busy", "closed", "legacy"]) {
     create(id, id === "peer" ? "Peer handoff" : id);
   }
   hud("update", "blocked", "--state", "waiting", "--waiting-on", "Peer handoff");
   hud("update", "process", "--state", "waiting", "--waiting-on", "build process");
+  hud("update", "unlinked-process", "--state", "waiting", "--waiting-on", "external review");
   hud("update", "closed", "--state", "done");
   hud("ask", "human-question", "--question", "Is this approved?");
+  hud("ask", "unlinked-question", "--question", "Should work start?");
   const legacy = createConnection(socketPath);
   t.after(() => legacy.destroy());
   legacy.on("error", () => legacy.destroy());
@@ -161,6 +164,10 @@ test("HUD stall alerts reach only the orchestrator and only once per episode", {
   assert.equal(alerts().length, 2);
   assert.ok(sessions.filter((session) => session !== orch).every((session) => !session.delivered.length));
 
+  now += 10 * 60_000;
+  await until(() => alerts().length === 3);
+  assert.deepEqual(payload(alerts()[2]), [{ matter_id: "unlinked-process", kind: "no_live_session" }]);
+
   // Adapter loss must not produce a fleet-wide no-session alert or prevent delivery of David's updates.
   const before = orch.delivered.length;
   adapter.kill();
@@ -168,5 +175,5 @@ test("HUD stall alerts reach only the orchestrator and only once per episode", {
   execFileSync(bin, ["--db", db, "--actor", "human", "update", "orphan", "--headline", "Human update"]);
   await until(() => orch.warnings.some((m) => m.includes("stalls unavailable")) && orch.delivered.length > before);
   assert.equal(orch.delivered.at(-1).customType, "hud-events");
-  assert.equal(alerts().length, 2);
+  assert.equal(alerts().length, 3);
 });

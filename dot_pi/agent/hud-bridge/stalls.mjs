@@ -52,14 +52,19 @@ export function stallTracker() {
       }
     }
     for (const matter of byId.values()) {
+      if (matter.pending_question || matter.state === "needs_you") continue;
       const matter_id = matter.id;
       const matches = linked.get(matter_id) ?? [];
+      const target = byId.get(matter.waiting_on) ?? byTitle.get(matter.waiting_on);
       if (matches.length === 0) {
-        candidate({ matter_id, kind: "no_live_session" }, minute);
+        // Free-form waits may describe an external process or a peer whose label changed. Give them longer.
+        const externalWait = matter.state === "waiting" && matter.waiting_on &&
+          matter.waiting_on !== idleWaitingOn && !target;
+        candidate({ matter_id, kind: "no_live_session" }, externalWait ? 15 * minute : minute);
         continue;
       }
       // A legacy or ambiguous registration proves presence, but does not prove that the linked agent is idle.
-      if (matches.length !== 1 || matter.pending_question || matter.state === "needs_you") continue;
+      if (matches.length !== 1) continue;
       const { run } = matches[0];
       if (!idle(run)) continue;
       if (run.state === "error") {
@@ -71,7 +76,6 @@ export function stallTracker() {
         if (run.state === "settled") candidate({ matter_id, kind: "settled_without_question" }, 5 * minute, run.epoch);
         continue;
       }
-      const target = byId.get(matter.waiting_on) ?? byTitle.get(matter.waiting_on);
       if (!target || target.id === matter_id || target.pending_question || target.state === "needs_you") continue;
       const peers = linked.get(target.id);
       if (peers?.length === 1 && idle(peers[0].run)) {

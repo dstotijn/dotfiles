@@ -182,10 +182,12 @@ For a fresh dashboard, `--after 0` reads from the beginning of its history.
 
 In the orchestrator, HUD watch compares the dashboard's open matters with the
 adapter's live Pi links. It delivers each observed stall once until the
-condition clears or the worker settles again:
+condition clears or the worker settles again. Reloading or switching the
+orchestrator session resets its observations and can repeat a standing alert.
 
-- No linked session for one minute. This does not rule out an agent working
-  outside HUD.
+- No linked session for one minute, or 15 minutes if the matter names a wait
+  that does not match another open matter. Matters awaiting David's answer are
+  excluded. This does not rule out an agent working outside HUD.
 - Five minutes with the Pi idle marker and no pending question.
 - Five minutes waiting on another matter whose agent is idle. Set `waiting_on`
   to its matter ID (preferred) or exact, unique dashboard title. Free-form
