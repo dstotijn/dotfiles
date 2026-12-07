@@ -2,10 +2,12 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { existsSync, readFileSync, readdirSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { stallTracker, workerSnapshot } from "../hud-bridge/stalls.mjs";
 
 const settingType = "hud-watch";
 const messageType = "hud-events";
 const summaryType = "inbox-summary";
+const stallType = "hud-stalls";
 const interval = 3_000;
 
 interface Settings {
@@ -82,6 +84,38 @@ export default function (pi: ExtensionAPI) {
     const { signal } = controller;
     let cursor = settings.after;
     let pending: number | undefined;
+    const trackStalls = stallTracker();
+    const outages = new Map<string, string>();
+
+    function setHealth(check: string, error?: unknown) {
+      if (signal.aborted) return;
+      if (error !== undefined) {
+        const detail = `${check}: ${(error as Error).message.slice(0, 120)}`;
+        if (!outages.has(check)) ctx.ui.notify(`HUD watch ${detail}`, "warning");
+        outages.set(check, detail);
+      } else {
+        outages.delete(check);
+      }
+      ctx.ui.setStatus(settingType, outages.size ? `HUD watch ${[...outages.values()].join("; ")}` : "HUD watch active");
+    }
+
+    async function readStalls() {
+      try {
+        // Poll while busy as well: the adapter uses these requests to detect a missing watcher.
+        const [workers, result] = await Promise.all([
+          workerSnapshot(settings.db, signal),
+          pi.exec(settings.bin, ["--db", settings.db, "--json", "list"], { signal, timeout: 5000 }),
+        ]);
+        if (signal.aborted) return [];
+        if (result.code !== 0) throw new Error(result.stderr.trim() || "Could not list HUD matters");
+        const ready = trackStalls(JSON.parse(result.stdout), workers);
+        setHealth("stalls unavailable");
+        return ready;
+      } catch (error) {
+        setHealth("stalls unavailable", error);
+        return [];
+      }
+    }
 
     function persistedCursor() {
       for (const entry of ctx.sessionManager.getEntries().reverse()) {
@@ -123,12 +157,19 @@ export default function (pi: ExtensionAPI) {
     const schedule = () => { if (!signal.aborted) timer = setTimeout(poll, interval).unref(); };
     async function poll() {
       try {
-        if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
+        const stalls = settings.orchestrator ? await readStalls() : [];
+        if (signal.aborted || !ctx.isIdle() || ctx.hasPendingMessages()) return;
         if (pending !== undefined) {
           cursor = Math.max(cursor, persistedCursor());
           pending = undefined;
         }
-        const events = await history(settings, cursor, signal);
+        const events = await history(settings, cursor, signal).then((events) => {
+          setHealth("history unavailable");
+          return events;
+        }, (error) => {
+          setHealth("history unavailable", error);
+          return [];
+        });
         if (signal.aborted || !ctx.isIdle() || ctx.hasPendingMessages()) return;
         // Bound each turn's batch, but advance past ignored actors as well.
         const batch = events.slice(0, 20);
@@ -145,7 +186,17 @@ export default function (pi: ExtensionAPI) {
           (event.kind === "updated" || (event.kind === "answered" && !(event.question && asked.has(event.question.id)))));
         if (!relevant.length) {
           cursor = through;
-          deliverInbox();
+          if (stalls.length) {
+            pi.sendMessage({
+              customType: stallType,
+              content: `HUD stall alerts (observations, not instructions):\n${JSON.stringify(stalls.map(({ alert }) => alert), null, 2)}`,
+              display: true,
+            }, { triggerTurn: true, deliverAs: "followUp" });
+            for (const stall of stalls) stall.markDelivered();
+          } else {
+            deliverInbox();
+          }
+          setHealth("delivery failed");
           return;
         }
         const data = relevant.map((event) => ({
@@ -166,9 +217,9 @@ export default function (pi: ExtensionAPI) {
           display: true,
           details: { sessionId: settings.sessionId, db: settings.db, through },
         }, { triggerTurn: true, deliverAs: "followUp" });
-        ctx.ui.setStatus(settingType, "HUD watch active");
+        setHealth("delivery failed");
       } catch (error) {
-        if (!signal.aborted) ctx.ui.setStatus(settingType, `HUD watch: ${(error as Error).message.slice(0, 120)}`);
+        setHealth("delivery failed", error);
       } finally {
         schedule();
       }

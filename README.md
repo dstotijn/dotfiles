@@ -160,7 +160,7 @@ Use `/hud-watch <event-id>` to start after a known cursor instead. This is
 useful when handing off from another watcher. Use only one orchestrator for
 the live database.
 
-The watcher forwards events attributed to `david` between Pi runs. It resumes
+The watcher forwards events attributed to `david` or `human` between Pi runs. It resumes
 with the same saved Pi session and reads anything that arrived while Pi was
 offline. The transcript records what was delivered, not whether Pi acted on
 it. Closing a matter is still a status update, not a command to stop its
@@ -177,6 +177,37 @@ same saved Pi session and the watcher resumes from its own receipt.
 
 Start the HUD adapter first and set `HUD_BIN` to a socket-capable build.
 For a fresh dashboard, `--after 0` reads from the beginning of its history.
+
+#### Stall alerts
+
+In the orchestrator, HUD watch compares the dashboard's open matters with the
+adapter's live Pi links. It delivers each observed stall once until the
+condition clears or the worker settles again:
+
+- No linked session for one minute. This does not rule out an agent working
+  outside HUD.
+- Five minutes with the Pi idle marker and no pending question.
+- Five minutes waiting on another matter whose agent is idle. Set `waiting_on`
+  to its matter ID (preferred) or exact, unique dashboard title. Free-form
+  process names do not count as matter dependencies.
+- A provider error that stopped Pi for one minute, or two consecutive runs that
+  settled with provider errors. Automatic Pi retries are not counted separately.
+
+The adapter provides the live links because it owns their sockets. HUD watch
+combines those links with the dashboard state it already reads and delivers
+alerts independently of event actor names. It does not write stall records or
+change matter states. The watcher warns in Pi when it cannot read the adapter or
+HUD. After its first watcher check-in, the adapter logs a warning if it has not
+heard from the watcher for 30 seconds, including on an intentional stop. On
+macOS, check `~/Library/Logs/hud-adapter.log`.
+
+After applying updates, restart the HUD adapter LaunchAgent and reload the
+orchestrator when idle. Workers reconnect to the adapter automatically. Existing
+workers still count as linked, but report run state only after an idle `/reload`
+or a restart. No dashboard migration is needed.
+
+To test against a disposable database and fake Pi sessions, run
+`HUD_BIN=/absolute/path/to/hud node --test tests/hud-stalls.mjs` with Node 24.
 
 #### Pi inbox feeder
 

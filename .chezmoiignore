@@ -1,6 +1,7 @@
 Brewfile
 README.md
 AGENTS.md
+tests/**
 tmp/**
 .claude/mcp-servers.json
 

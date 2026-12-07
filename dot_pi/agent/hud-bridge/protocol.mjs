@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 
 export const socketPath = process.env.HUD_AGENT_SOCKET || join(homedir(), ".local/state/hud-agent/adapter.sock");
+export const idleWaitingOn = "Pi session idle, waiting for input";
 export const validMatter = (id) => typeof id === "string" && /^[A-Za-z0-9._:/-]+$/.test(id);
 export const encode = (record) => `${JSON.stringify(record)}\n`;
 

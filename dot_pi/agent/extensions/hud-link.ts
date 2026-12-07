@@ -3,15 +3,13 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { execFile } from "node:child_process";
 import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { Type } from "typebox";
-import { checkDirectory, encode, readRecords, socketPath, validMatter } from "../hud-bridge/protocol.mjs";
+import { checkDirectory, encode, idleWaitingOn, readRecords, socketPath, validMatter } from "../hud-bridge/protocol.mjs";
 
 const entryType = "hud-link";
 // Records each matter this session created, updated or asked on, and which questions it asked, so answers follow them.
 const touchedType = "hud-touched";
-// Marks matters that this extension parked, so it only resumes those and never overrides a state an agent chose.
-const idleWaitingOn = "Pi session idle, waiting for input";
 const hudBin = process.env.HUD_BIN || join(homedir(), "projects/hud/target/release/hud");
 const hudDb = process.env.HUD_DB || join(homedir(), ".local/share/hud/orchestrator.sqlite3");
 
@@ -68,12 +66,16 @@ type Binding = {
   ctx: ExtensionContext;
   socket?: Socket;
   retry?: ReturnType<typeof setTimeout>;
+  reportRun?: () => void;
 };
 
 export default function (pi: ExtensionAPI) {
   let binding: Binding | undefined;
   let session: ExtensionContext | undefined;
-  // Matters whose answers and run state this session follows: the linked one plus every matter it touched.
+  let runState: "running" | "settled" | "error" | "aborted" = "settled";
+  let terminalError = false;
+  let failures = 0;
+  // Matters whose answers this session follows: the linked one plus every matter it touched.
   const tracked = new Set<string>();
   // Answers already delivered, keyed by question ID (question IDs are global in HUD).
   const seen = new Set<number>();
@@ -178,6 +180,7 @@ export default function (pi: ExtensionAPI) {
     const setStatus = (state: string) => link.ctx.ui.setStatus(entryType, `HUD ${link.threadId} · ${state}`);
     const retry = () => {
       if (binding !== link) return;
+      link.reportRun = undefined;
       setStatus("offline");
       link.retry = setTimeout(() => connect(link), 1000).unref();
     };
@@ -197,12 +200,17 @@ export default function (pi: ExtensionAPI) {
       action: "register",
       thread_id: link.threadId,
       block: process.env.REX_BLOCK,
+      db: isAbsolute(hudDb) ? hudDb : undefined,
     })));
     readRecords(socket, (record) => {
       if (binding !== link) return;
       if (!registered) {
         if (record.action !== "registered") return socket.destroy();
         registered = true;
+        link.reportRun = () => {
+          if (!socket.destroyed) socket.write(encode({ action: "run-state", state: runState, failures }));
+        };
+        link.reportRun();
         setStatus("linked");
         return;
       }
@@ -274,7 +282,7 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({
       headline: Type.String({ minLength: 1, maxLength: 400 }),
       state: Type.Optional(StringEnum(["working", "waiting", "done", "failed"] as const)),
-      waiting_on: Type.Optional(Type.String({ description: "Required with state waiting: the agent or process you wait on." })),
+      waiting_on: Type.Optional(Type.String({ description: "Required with state waiting. Use the other agent's HUD matter ID, or name the process you wait on." })),
       links: Type.Optional(Type.Array(Type.String(), { description: "Replaces the matter's links." })),
       matter: matterParam,
     }),
@@ -403,6 +411,9 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", (event, ctx) => {
     session = ctx;
+    runState = ctx.isIdle() ? "settled" : "running";
+    terminalError = false;
+    failures = 0;
     restore(ctx);
     scheduleAnswers();
     const sessionId = ctx.sessionManager.getSessionId();
@@ -420,11 +431,20 @@ export default function (pi: ExtensionAPI) {
       remember(matter, ctx);
     }
   });
-  // Only the linked matter reflects this session's run state; another session owns the state of matters it only touched.
+  // Pi may retry or continue after agent_end. Count only the final outcome, and do not send provider error text.
   pi.on("agent_start", () => {
+    terminalError = false;
+    runState = "running";
+    binding?.reportRun?.();
     if (binding) void syncRunState(binding.threadId, true);
   });
-  pi.on("agent_settled", () => {
+  pi.on("agent_before_settle", (event) => {
+    terminalError = event.outcome === "error";
+  });
+  pi.on("agent_settled", (event) => {
+    runState = event.aborted ? "aborted" : terminalError ? "error" : "settled";
+    failures = runState === "error" ? failures + 1 : 0;
+    binding?.reportRun?.();
     if (binding) void syncRunState(binding.threadId, false);
   });
   pi.on("session_shutdown", () => {
