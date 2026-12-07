@@ -105,7 +105,7 @@ test("HUD stall alerts reach only the orchestrator and only once per episode", {
   hud("update", "blocked", "--state", "waiting", "--waiting-on", "Peer handoff");
   hud("update", "process", "--state", "waiting", "--waiting-on", "build process");
   hud("update", "unlinked-process", "--state", "waiting", "--waiting-on", "external review");
-  hud("update", "closed", "--state", "done");
+  hud("update", "closed", "--state", "done", "--on-behalf-of", "Test operator");
   hud("ask", "human-question", "--question", "Is this approved?");
   hud("ask", "unlinked-question", "--question", "Should work start?");
   const legacy = createConnection(socketPath);

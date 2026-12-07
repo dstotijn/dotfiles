@@ -272,8 +272,9 @@ export default function (pi: ExtensionAPI) {
     label: "HUD status",
     description: "Report progress on a HUD matter: a short headline and optionally its state. Use failed when blocked " +
       "by an error, and waiting only while you wait on another agent or a running process (name it in waiting_on). " +
-      "Use done only when David has said the work is finished. Never use waiting for something David must do; use " +
-      "hud_ask for that.",
+      "Never use waiting for something David must do; use hud_ask for that. Agents never close matters: HUD refuses " +
+      "done, dismissed, and reopening a closed matter. Only to record an explicit instruction David gave you in chat, " +
+      "pass on_behalf_of: \"david\"; HUD records it as his instruction.",
     promptSnippet: "Report progress and state on a HUD matter (defaults to the linked matter)",
     promptGuidelines: [
       "Use hud_status to report progress on HUD instead of running the hud binary through bash.",
@@ -281,9 +282,12 @@ export default function (pi: ExtensionAPI) {
     ],
     parameters: Type.Object({
       headline: Type.String({ minLength: 1, maxLength: 400 }),
-      state: Type.Optional(StringEnum(["working", "waiting", "done", "failed"] as const)),
+      state: Type.Optional(StringEnum(["working", "waiting", "failed", "done", "dismissed"] as const)),
       waiting_on: Type.Optional(Type.String({ description: "Required with state waiting. Use the other agent's HUD matter ID, or name the process you wait on." })),
       links: Type.Optional(Type.Array(Type.String(), { description: "Replaces the matter's links." })),
+      on_behalf_of: Type.Optional(Type.String({
+        description: "Only when recording an explicit instruction David gave in chat, such as closing a matter: \"david\".",
+      })),
       matter: matterParam,
     }),
     async execute(_id, params) {
@@ -291,18 +295,24 @@ export default function (pi: ExtensionAPI) {
       if (params.state === "waiting" && !params.waiting_on?.trim()) {
         throw new Error("state waiting needs waiting_on naming the agent or process; use hud_ask for anything David must do.");
       }
-      if (params.state) {
-        // A matter David closed stays closed: an agent reporting on it must not bring it back onto the dashboard.
-        const current = JSON.parse(await hud(["show", threadId])) as Matter;
-        if ((current.state === "done" || current.state === "dismissed") && params.state !== current.state) {
-          throw new Error(`${threadId} is closed (${current.state}); do not reopen it. Use hud_ask if you need David.`);
-        }
-      }
+      const onBehalfOf = params.on_behalf_of?.trim();
       const args = ["update", threadId, "--headline", params.headline];
       if (params.state) args.push("--state", params.state);
       if (params.state === "waiting") args.push("--waiting-on", params.waiting_on!.trim());
+      if (onBehalfOf) args.push("--on-behalf-of", onBehalfOf);
       for (const url of params.links ?? []) args.push("--link", url);
-      const matter = JSON.parse(await hud(args)) as Matter;
+      let matter: Matter;
+      try {
+        matter = JSON.parse(await hud(args)) as Matter;
+      } catch (error) {
+        // HUD enforces who may close or reopen a matter; point the agent at the path that reaches David.
+        const message = (error as Error).message;
+        if (/only a human may/.test(message)) {
+          throw new Error(`${message}. Do not close or reopen it yourself: use hud_ask to tell David what is finished ` +
+            "and ask for the next step.");
+        }
+        throw error;
+      }
       track(threadId);
       return text(`${threadId} is ${matter.state}: ${params.headline}`);
     },
