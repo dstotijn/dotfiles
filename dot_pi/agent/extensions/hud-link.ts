@@ -262,6 +262,13 @@ export default function (pi: ExtensionAPI) {
       if (params.state === "waiting" && !params.waiting_on?.trim()) {
         throw new Error("state waiting needs waiting_on naming the agent or process; use hud_ask for anything David must do.");
       }
+      if (params.state) {
+        // A matter David closed stays closed: an agent reporting on it must not bring it back onto the dashboard.
+        const current = JSON.parse(await hud(["show", threadId])) as Matter;
+        if ((current.state === "done" || current.state === "dismissed") && params.state !== current.state) {
+          throw new Error(`${threadId} is closed (${current.state}); do not reopen it. Use hud_ask if you need David.`);
+        }
+      }
       const args = ["update", threadId, "--headline", params.headline];
       if (params.state) args.push("--state", params.state);
       if (params.state === "waiting") args.push("--waiting-on", params.waiting_on!.trim());
