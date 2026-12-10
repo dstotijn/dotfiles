@@ -125,11 +125,14 @@ test("HUD stall alerts reach only the orchestrator and only once per episode", {
     session.emit("agent_before_settle", { outcome });
     session.emit("agent_settled", { aborted: false });
   };
+  await until(async () => {
+    const workers = await workerSnapshot(db);
+    return workers.length === 8 && workers.filter((w) => w.run).length === 7;
+  });
   settle(idle, "completed");
   settle(blocked, "completed");
   busy.emit("agent_start");
   await until(() => hud("show", "idle").state === "waiting");
-  await until(async () => (await workerSnapshot(db)).length === 8);
 
   let now = Date.now();
   t.mock.method(Date, "now", () => now);

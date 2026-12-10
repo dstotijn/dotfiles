@@ -47,6 +47,10 @@ function steer(worker, message) {
   });
 }
 
+function liveWorkers(threadId) {
+  return [...workers.values()].filter((worker) => worker.threadId === threadId && !worker.socket.destroyed);
+}
+
 async function request({ action, thread_id, message, db }) {
   if (action === "stall-snapshot") {
     if (typeof db !== "string" || !isAbsolute(db)) throw new Error("Expected an absolute HUD database path");
@@ -56,16 +60,21 @@ async function request({ action, thread_id, message, db }) {
       .map(({ threadId, run }) => ({ threadId, run })) };
   }
   if (!validMatter(thread_id)) throw new Error("Expected a HUD matter ID");
-  if (action !== "focus" && action !== "steer" && action !== "lookup") throw new Error("Unknown agent action");
-  if (action === "steer" && (typeof message !== "string" || !message.trim())) {
+  const replay = action === "steer-answer";
+  if (action !== "focus" && action !== "steer" && action !== "lookup" && !replay) throw new Error("Unknown agent action");
+  if ((action === "steer" || replay) && (typeof message !== "string" || !message.trim())) {
     throw new Error("Expected a nonempty steering message");
   }
-  const matches = [...workers.values()].filter((worker) => worker.threadId === thread_id && !worker.socket.destroyed);
+  const matches = liveWorkers(thread_id);
   if (action === "lookup") return { blocks: matches.map((worker) => worker.block ?? null) };
   if (matches.length === 0) throw new Error("No live Pi session is linked to this matter");
   if (matches.length !== 1) throw new Error("Multiple live Pi sessions are linked to this matter");
-  if (action === "focus") await focus(matches[0]);
-  else await steer(matches[0], message);
+  const [worker] = matches;
+  if (replay && (!worker.verified || worker.db !== db)) {
+    throw new Error("No verified Pi link for this matter in the requested HUD database");
+  }
+  if (action === "focus") await focus(worker);
+  else await steer(worker, message);
 }
 
 // A crash leaves the socket file behind, and listen then fails with EADDRINUSE. Remove it only when no adapter
@@ -118,17 +127,25 @@ const server = createServer((socket) => {
     }
     first = false;
     clearTimeout(handshake);
-    if (record.action !== "register") {
+    const verified = record.action === "register-verified";
+    if (record.action !== "register" && !verified) {
       request(record).then((result) => reply({ ok: true, ...result }), fail);
       return;
     }
-    if (!validMatter(record.thread_id) || (record.block != null &&
-      !(typeof record.block === "string" && /^block:[0-9a-f-]{36}$/.test(record.block))) ||
-      (record.db != null && !(typeof record.db === "string" && isAbsolute(record.db)))) {
+    const { thread_id: threadId, block, db } = record;
+    if (!validMatter(threadId) || (block != null &&
+      !(typeof block === "string" && /^block:[0-9a-f-]{36}$/.test(block))) ||
+      ((verified || db != null) && !(typeof db === "string" && isAbsolute(db)))) {
       fail(new Error("Invalid Pi registration"));
       return;
     }
-    workers.set(socket, { socket, threadId: record.thread_id, block: record.block, db: record.db, pending: new Map() });
+    // The dashboard and launcher route by matter ID alone. Keep verified links exclusive on this socket,
+    // even across databases, and never let a legacy registration make an already verified link ambiguous.
+    if (liveWorkers(threadId).some((worker) => verified || worker.verified)) {
+      fail(new Error("Another live Pi session is already linked to this matter"));
+      return;
+    }
+    workers.set(socket, { socket, threadId, block, db, verified, pending: new Map() });
     socket.write(encode({ action: "registered" }));
   }, fail);
 });

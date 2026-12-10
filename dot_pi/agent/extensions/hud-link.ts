@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { execFile } from "node:child_process";
+import { access } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -14,7 +15,12 @@ const hudBin = process.env.HUD_BIN || join(homedir(), "projects/hud/target/relea
 const hudDb = process.env.HUD_DB || join(homedir(), ".local/share/hud/orchestrator.sqlite3");
 
 type Matter = { state: string; revision: number; waiting_on: string | null; pending_question: unknown };
-type Answer = { id: number; text: string; answer: string | null; status: string; resolved_at: string | null };
+type Answer = { id: number; thread_id: string; text: string; answer: string | null; status: string; resolved_at: string | null };
+
+async function checkDatabase() {
+  if (!isAbsolute(hudDb)) throw new Error("HUD_DB must be an absolute database path");
+  await access(hudDb);
+}
 
 const answerType = "hud-answer";
 // Records when this session began receiving answers on its linked matter.
@@ -71,6 +77,7 @@ type Binding = {
 
 export default function (pi: ExtensionAPI) {
   let binding: Binding | undefined;
+  let candidate: Binding | undefined;
   let session: ExtensionContext | undefined;
   let runState: "running" | "settled" | "error" | "aborted" = "settled";
   let terminalError = false;
@@ -85,12 +92,22 @@ export default function (pi: ExtensionAPI) {
   let answersSince = Date.now();
   let answerTimer: ReturnType<typeof setTimeout> | undefined;
 
+  function disconnect(link: Binding | undefined) {
+    clearTimeout(link?.retry);
+    link?.socket?.destroy();
+  }
+
+  function cancelAttach() {
+    const previous = candidate;
+    candidate = undefined;
+    disconnect(previous);
+  }
+
   function close() {
+    cancelAttach();
     const previous = binding;
     binding = undefined;
-    if (!previous) return;
-    clearTimeout(previous.retry);
-    previous.socket?.destroy();
+    disconnect(previous);
   }
 
   function restore(ctx: ExtensionContext) {
@@ -152,9 +169,10 @@ export default function (pi: ExtensionAPI) {
   async function pollAnswers() {
     for (const threadId of [...tracked]) {
       try {
-        const linked = binding?.threadId === threadId;
-        const answers = (JSON.parse(await hud(["answers", threadId])) as Answer[])
+        const answers = (JSON.parse(await hud(["answers", "--", threadId])) as Answer[])
           .filter((a) => a.status === "answered").sort((x, y) => x.id - y.id);
+        if (!session) return;
+        const linked = binding?.threadId === threadId && binding.reportRun !== undefined;
         for (const a of answers.filter((a) => !seen.has(a.id))) {
           // The linked matter's agent gets every answer on it; on other matters, only answers to its own questions.
           // A replacement session that links later still receives answers given since it started.
@@ -175,43 +193,65 @@ export default function (pi: ExtensionAPI) {
     if (session) scheduleAnswers();
   }
 
+  function setStatus(link: Binding, state: string) {
+    link.ctx.ui.setStatus(entryType, `HUD ${link.threadId} · ${state}`);
+  }
+
   function connect(link: Binding) {
-    if (binding !== link) return;
-    const setStatus = (state: string) => link.ctx.ui.setStatus(entryType, `HUD ${link.threadId} · ${state}`);
-    const retry = () => {
-      if (binding !== link) return;
+    if (binding !== link && candidate !== link) return;
+    if (!binding || binding === link) setStatus(link, "connecting");
+    const disconnected = (reason: string) => {
       link.reportRun = undefined;
-      setStatus("offline");
-      link.retry = setTimeout(() => connect(link), 1000).unref();
+      if (candidate === link) {
+        candidate = undefined;
+        if (!binding) setStatus(link, "not linked");
+        link.ctx.ui.notify(`Could not link HUD matter ${link.threadId}: ${reason}`, "warning");
+      } else if (binding === link) {
+        setStatus(link, `not linked: ${reason}`);
+        link.retry = setTimeout(() => connect(link), 1000).unref();
+      }
     };
     try {
       checkDirectory(socketPath);
-    } catch {
-      retry();
+    } catch (error) {
+      disconnected((error as Error).message);
       return;
     }
 
     const socket = createConnection(socketPath).unref();
     link.socket = socket;
-    let registered = false;
-    socket.on("error", () => socket.destroy());
-    socket.once("close", retry);
+    let problem = "adapter did not confirm registration";
+    const handshake = setTimeout(() => socket.destroy(), 1000).unref();
+    socket.on("error", (error) => { problem = error.message; socket.destroy(); });
+    socket.once("close", () => { clearTimeout(handshake); disconnected(problem); });
     socket.once("connect", () => socket.write(encode({
-      action: "register",
+      action: "register-verified",
       thread_id: link.threadId,
       block: process.env.REX_BLOCK,
-      db: isAbsolute(hudDb) ? hudDb : undefined,
+      db: hudDb,
     })));
     readRecords(socket, (record) => {
-      if (binding !== link) return;
-      if (!registered) {
-        if (record.action !== "registered") return socket.destroy();
-        registered = true;
+      if (socket.destroyed || (binding !== link && candidate !== link)) return;
+      if (!link.reportRun) {
+        if (record.action !== "registered") {
+          if (typeof record.error === "string") problem = record.error;
+          return socket.destroy();
+        }
+        clearTimeout(handshake);
+        problem = "adapter disconnected";
+        if (candidate === link) {
+          saveLink(link.threadId, link.ctx);
+          candidate = undefined;
+          const previous = binding;
+          binding = link;
+          disconnect(previous);
+        }
+        track(link.threadId);
         link.reportRun = () => {
           if (!socket.destroyed) socket.write(encode({ action: "run-state", state: runState, failures }));
         };
         link.reportRun();
-        setStatus("linked");
+        setStatus(link, "linked");
         return;
       }
       if (record.action !== "steer" || typeof record.id !== "string" ||
@@ -229,31 +269,49 @@ export default function (pi: ExtensionAPI) {
     }, () => socket.destroy());
   }
 
-  function link(threadId: string, ctx: ExtensionContext) {
-    close();
-    binding = { threadId, ctx };
-    track(threadId);
-    ctx.ui.setStatus(entryType, `HUD ${threadId} · connecting`);
-    connect(binding);
+  function saveLink(threadId: string | null, ctx: ExtensionContext) {
+    pi.appendEntry(entryType, { sessionId: ctx.sessionManager.getSessionId(), threadId });
   }
 
-  function remember(threadId: string | null, ctx: ExtensionContext) {
-    pi.appendEntry(entryType, { sessionId: ctx.sessionManager.getSessionId(), threadId });
-    if (threadId) link(threadId, ctx);
-    else {
-      close();
-      ctx.ui.setStatus(entryType, undefined);
+  async function attach(threadId: string, ctx: ExtensionContext, mode: "manual" | "launch" | "restore") {
+    cancelAttach();
+    const link = candidate = { threadId, ctx };
+    try {
+      await checkDatabase();
+      await hud(["show", "--", threadId]);
+    } catch (error) {
+      if (candidate === link) {
+        candidate = undefined;
+        ctx.ui.notify(`Could not link HUD matter ${threadId}: ${(error as Error).message}`, "warning");
+      }
+      return;
     }
+    if (candidate !== link) return;
+    if (mode === "manual" && binding?.threadId === threadId && binding.reportRun) {
+      candidate = undefined;
+      ctx.ui.notify(`HUD matter ${threadId} is already linked`, "info");
+      return;
+    }
+    if (mode !== "manual" || binding?.threadId === threadId) {
+      // A saved or launch link retains its intent through adapter outages and reconnects in place.
+      close();
+      binding = link;
+      if (mode === "launch") saveLink(threadId, ctx);
+    }
+    connect(link);
   }
 
   // Steer another agent's linked Pi session through the adapter, the same path the dashboard uses.
-  function steer(threadId: string, message: string) {
+  function steer(threadId: string, message: string, replay: boolean) {
     return new Promise<void>((resolve, reject) => {
       checkDirectory(socketPath);
       const socket = createConnection(socketPath);
       const timer = setTimeout(() => { socket.destroy(); reject(new Error("HUD adapter did not answer")); }, 3000);
+      socket.once("close", () => { clearTimeout(timer); reject(new Error("HUD adapter closed without confirming steering")); });
       socket.once("error", (error) => { clearTimeout(timer); reject(error); });
-      socket.once("connect", () => socket.write(encode({ action: "steer", thread_id: threadId, message })));
+      socket.once("connect", () => socket.write(encode({
+        action: replay ? "steer-answer" : "steer", thread_id: threadId, message, db: replay ? hudDb : undefined,
+      })));
       readRecords(socket, (reply) => {
         clearTimeout(timer);
         socket.destroy();
@@ -382,16 +440,31 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "hud_steer",
     label: "HUD steer",
-    description: "Send a message to the Pi agent linked to another HUD matter, for example to hand a reviewer the next " +
-      "milestone. Fails when no live session is linked to that matter.",
+    description: "Queue a message or replay one saved HUD answer to the Pi agent linked to another matter. " +
+      "For replay, first confirm the decision still applies; this tool only checks the saved record and the worker's link.",
     parameters: Type.Object({
       matter: Type.String({ description: "The other agent's HUD matter ID." }),
-      message: Type.String({ minLength: 1, maxLength: 16000 }),
+      message: Type.Optional(Type.String({ minLength: 1, maxLength: 16000, description: "Steering text; omit when replaying an answer." })),
+      question_id: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
+        description: "Replay only this answered question from this matter and database; omit message." })),
     }),
     async execute(_id, params) {
       const threadId = target(params.matter);
-      await steer(threadId, params.message);
-      return text(`Delivered to the agent on ${threadId}.`);
+      const questionId = params.question_id;
+      if (questionId === undefined) {
+        if (!params.message?.trim()) throw new Error("Pass either message or question_id");
+        await steer(threadId, params.message, false);
+        return text(`Pi accepted the steering message on ${threadId}; follow-through is not confirmed.`);
+      }
+      if (params.message !== undefined || !Number.isSafeInteger(questionId) || questionId < 1) {
+        throw new Error("Pass a positive question_id without message to replay a saved answer");
+      }
+      await checkDatabase();
+      const questions = JSON.parse(await hud(["questions", "--", threadId])) as Answer[];
+      const answer = questions.find((q) => q.id === questionId && q.thread_id === threadId);
+      if (!answer || answer.status !== "answered") throw new Error(`Q${questionId} is not an answered question on ${threadId}`);
+      await steer(threadId, `Saved HUD answer replay for Q${questionId} ("${answer.text}"):\n${answer.answer ?? "(no text)"}`, true);
+      return text(`Pi accepted the replay of Q${questionId} on ${threadId}; follow-through is not confirmed.`);
     },
   });
 
@@ -401,25 +474,27 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("hud-link", {
-    description: "Link this Pi session to a HUD matter: /hud-link <matter-id>",
+    description: "Verify and link this Pi session to an existing HUD matter: /hud-link <matter-id>",
     handler: async (args, ctx) => {
       const threadId = args.trim();
       if (!validMatter(threadId)) {
         ctx.ui.notify("Usage: /hud-link <matter-id>", "warning");
         return;
       }
-      remember(threadId, ctx);
+      await attach(threadId, ctx, "manual");
     },
   });
 
   pi.registerCommand("hud-unlink", {
     description: "Stop receiving HUD actions in this Pi session",
     handler: async (_args, ctx) => {
-      remember(null, ctx);
+      close();
+      saveLink(null, ctx);
+      ctx.ui.setStatus(entryType, undefined);
     },
   });
 
-  pi.on("session_start", (event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
     session = ctx;
     runState = ctx.isIdle() ? "settled" : "running";
     terminalError = false;
@@ -432,13 +507,13 @@ export default function (pi: ExtensionAPI) {
       const data = entry.data;
       if (!data || typeof data !== "object" || !("sessionId" in data) || data.sessionId !== sessionId) continue;
       if ("threadId" in data && typeof data.threadId === "string" && validMatter(data.threadId)) {
-        link(data.threadId, ctx);
+        await attach(data.threadId, ctx, "restore");
       }
       return;
     }
     const matter = pi.getFlag("hud-matter");
     if (event.reason === "startup" && typeof matter === "string" && validMatter(matter)) {
-      remember(matter, ctx);
+      await attach(matter, ctx, "launch");
     }
   });
   // Pi may retry or continue after agent_end. Count only the final outcome, and do not send provider error text.
@@ -446,7 +521,7 @@ export default function (pi: ExtensionAPI) {
     terminalError = false;
     runState = "running";
     binding?.reportRun?.();
-    if (binding) void syncRunState(binding.threadId, true);
+    if (binding?.reportRun) void syncRunState(binding.threadId, true);
   });
   pi.on("agent_before_settle", (event) => {
     terminalError = event.outcome === "error";
@@ -455,7 +530,7 @@ export default function (pi: ExtensionAPI) {
     runState = event.aborted ? "aborted" : terminalError ? "error" : "settled";
     failures = runState === "error" ? failures + 1 : 0;
     binding?.reportRun?.();
-    if (binding) void syncRunState(binding.threadId, false);
+    if (binding?.reportRun) void syncRunState(binding.threadId, false);
   });
   pi.on("session_shutdown", () => {
     session = undefined;

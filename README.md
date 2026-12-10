@@ -132,11 +132,12 @@ never types into the editor. Rex is used only for the focus action.
    socket is `~/.local/state/hud-agent/adapter.sock`. The adapter creates its
    own private directory and removes its socket on normal shutdown.
 2. In the Pi session you want to steer, run `/hud-link <matter-id>` using the
-   exact ID from `hud show`. The Pi status changes to `linked` on registration.
-   Use `/hud-unlink` to stop receiving requests. The link is stored in the Pi
-   session history, so a saved session reconnects on resume. A fork must link
-   explicitly. If two live sessions link the same matter, the adapter refuses
-   to choose between them.
+   exact ID from `hud show`. Wait for `HUD <matter-id> · linked`: Pi checks the
+   matter in its HUD database, then waits for the adapter to confirm that this
+   is the only registration for that ID. A failed manual link leaves any
+   working link intact. Use `/hud-unlink` to stop receiving requests. A saved
+   session reconnects on resume; a new session or fork must link explicitly.
+   Use the current adapter and Pi extension together.
 3. Start an adapter-capable `hud tui` with
    `env HUD_AGENT_SOCKET="$HOME/.local/state/hud-agent/adapter.sock" hud tui`
    (or use the absolute path to the HUD binary). Press `s` to steer, or Enter
@@ -147,9 +148,27 @@ never types into the editor. Rex is used only for the focus action.
 For a custom socket path, set the same `HUD_AGENT_SOCKET` for the adapter, the
 Pi sessions, and HUD. Its parent directory must be private and owned by you:
 any process with access to this socket can steer a linked session. A successful
-steer means the live Pi session handed the message to Pi, not that the model
-acted on it. The adapter does not store or automatically retry messages. Saved
-HUD answers and the inbox feed are independent of this integration.
+steer means Pi accepted the message, not that the worker saw it or acted on it.
+The adapter does not store or automatically retry messages. The dashboard and
+launcher route by matter ID, so verified links reserve that ID on the adapter
+socket even across databases. Use separate sockets for dashboards with
+colliding matter IDs.
+
+#### Reattach a replacement and replay a saved answer
+
+In the replacement Pi session, run `/hud-link <matter-id>` and wait for
+`linked`. If another worker is registered, verify which session should own
+that matter before unlinking the old one; the command won't take over a live
+link. Use the same absolute `HUD_DB` path in the replacement and orchestrator.
+
+Once the orchestrator confirms that a saved decision still applies to the
+current work, call `hud_steer` with `matter` and the numeric `question_id`,
+without `message`. The tool reads that question from the orchestrator's HUD
+database and requires an answered question on that matter and a unique verified
+Pi link for the same database. It queues just that answer, even if it predates
+the replacement. Linking does not replay earlier approvals in bulk. Before
+replaying, check whether the worker already received the answer; an explicit
+replay can repeat it. Follow up for a worker checkpoint if action is required.
 
 #### Forward saved HUD decisions to Pi
 
